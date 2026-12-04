@@ -848,7 +848,7 @@ async function buildApp(){
 
   unsubs.push(fsDb.collection("meta").doc("config").onSnapshot(doc => {
     const config = (doc.data() || {}).value || {}; // stored as {key:"config", value:{...}}, not flat
-    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {} };
+    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {}, pos: config.pos || null };
     const nameEl = document.getElementById("userNameLabel");
     if (nameEl) nameEl.textContent = currentStaffName(); // re-check now that the staff directory has loaded
     refreshTabBar(); // Book tab can appear/disappear live if mobileBookingEnabled is toggled
@@ -2538,7 +2538,7 @@ async function renderCashTab(force){
       ${(!opening || cashTabEditing.opening) ? `${denomForm("opening", opening && opening.denominations)}<button class="btn btn-primary btn-small" id="cashSaveOpening">Save Opening Float</button>${opening ? ` <button class="btn btn-outline btn-small" id="cashCancel_opening">Cancel</button>` : ""}`
         : savedCard("Opening", opening, fmtMoney(opening.total), "cashEdit_opening")}
     </div>
-    <div class="panel"><div class="panel-title">Bank Credit Check</div>
+    <div class="panel"><div class="panel-title">${(liveConfig.pos && liveConfig.pos.on === false) ? "Bank Credit Check" : escapeHtml((liveConfig.pos && liveConfig.pos.label) || "POS collected") + " check"}</div>
       ${bankBlock("upi", "UPI", upi, T.UPI)}${bankBlock("card", "Card", card, T.Card)}
     </div>
     <div class="panel"><div class="panel-title">Closing Count</div>
