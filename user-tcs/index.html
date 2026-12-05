@@ -679,7 +679,7 @@ function openReceiptEditor(invoiceNo){
   const close = () => ov.remove();
   const done = async (msg) => {
     $("reStatus").textContent = msg;
-    mallShareLoaded = false; // Mall Share / Analytics reload with the change
+    msReset(); // Mall Share / Analytics reload with the change
     try { await loadReceiptsRange(receiptsLoadedRange.from, receiptsLoadedRange.to); } catch (e) {}
     renderReceiptsTable();
     setTimeout(close, 900);
@@ -788,7 +788,7 @@ function refreshTabBar(){
       // without switching away, the more that snapshot drifts from Operations' always-live
       // figures. Forcing a fresh reload on every switch INTO either tab keeps them honest without
       // re-fetching on every unrelated update while just sitting on the tab.
-      if (currentTab === "analytics" || currentTab === "mdshare") mallShareLoaded = false;
+      if (currentTab === "analytics" || currentTab === "mdshare") msReset();
       render();
     });
   });
@@ -848,7 +848,7 @@ async function buildApp(){
 
   unsubs.push(fsDb.collection("meta").doc("config").onSnapshot(doc => {
     const config = (doc.data() || {}).value || {}; // stored as {key:"config", value:{...}}, not flat
-    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {}, pos: config.pos || null };
+    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false };
     const nameEl = document.getElementById("userNameLabel");
     if (nameEl) nameEl.textContent = currentStaffName(); // re-check now that the staff directory has loaded
     refreshTabBar(); // Book tab can appear/disappear live if mobileBookingEnabled is toggled
@@ -1060,19 +1060,41 @@ function renderOperationsTab(){
    bill, print it, or save it as a PDF. Same underlying figures (adjustments, splits) as the
    real dashboard so nothing here can show a different number than what staff actually see. */
 
-function tokenTypeLabel(unitType){
-  if (unitType === "Leg") return "Foot";
-  if (unitType === "Advanced Leg") return "Adv. Foot";
-  return "Body";
+/* ======================= SERVICE NAMES + RECEIPT WORDING -- 5 Dec 2026 =======================
+   Settings -> "Receipt & service names". Names are put together when a bill is shown (never stored on the
+   bill), so a change applies at once to every screen, receipt, statement, export and the phone -- old bills
+   included when viewed or reprinted. Defaults = the old wording, so nothing changes until edited.
+   serviceNames { "<device type>": { name, token, short } }, svcDurFmt "m" | "min" | "minutes",
+   rcptHeading, rcptGstNoteOn, rcptGstNote ("{rate}", "{sac}"), rcptThanks, rcptShowStaff, rcptShowCustomer */
+const SVC_DEFAULT = { "Chair": ["Body", "BM"], "Leg": ["Foot", "FM"], "Advanced Leg": ["Adv. Foot", "AFM"] };
+function svcEntry(t){ const m = (liveConfig && liveConfig.serviceNames) || {}; return m[t || "Chair"] || {}; }
+function svcDefToken(t){ return (SVC_DEFAULT[t] || SVC_DEFAULT.Chair)[0]; }
+function tokenTypeLabel(unitType){ const e = svcEntry(unitType); return (e.token || "").trim() || svcDefToken(unitType); }
+function massagerNameFor(unitType){ const e = svcEntry(unitType); return (e.name || "").trim() || (svcDefToken(unitType) + " Massager"); }
+function svcShort(t){ const e = svcEntry(t); return (e.short || "").trim() || ((SVC_DEFAULT[t] || [])[1] || ""); }
+function svcDurFmt(){ const f = liveConfig && liveConfig.svcDurFmt; return f === "min" || f === "minutes" ? f : "m"; }
+function svcDur(label){ const f = svcDurFmt(), m = /^(\d+)\s*m$/.exec(String(label || "")); if (f === "m" || !m) return label; return m[1] + (f === "min" ? " min" : " minutes"); }
+function svcItemName(type, packageLabel){ return massagerNameFor(type) + (svcDurFmt() === "m" ? "-" : " - ") + svcDur(packageLabel); }
+function svcTypes(){ const s = new Set(Object.keys(SVC_DEFAULT)); Object.values((liveConfig && liveConfig.unitTypes) || {}).forEach(t => t && s.add(t)); Object.keys((liveConfig && liveConfig.serviceNames) || {}).forEach(t => s.add(t)); return [...s]; }
+// "Body Relaxation - 10 min" -> "BR-10 min" (token lines at the bottom of the receipt)
+function abbreviatePackageName(name){
+  if (!name) return name;
+  for (const t of svcTypes()) { const full = massagerNameFor(t), sh = svcShort(t); if (!sh) continue;
+    for (const sep of [" - ", "-"]) if (name.startsWith(full + sep)) return sh + "-" + name.slice(full.length + sep.length); }
+  return name.replace(/^Body Massager-/, "BM-").replace(/^Foot Massager-/, "FM-").replace(/^Adv\. Foot Massager-/, "AFM-");
 }
-function massagerNameFor(unitType){ return tokenTypeLabel(unitType) + " Massager"; }
+function rcptHeading(){ return String((liveConfig && liveConfig.rcptHeading) || "").trim() || "Description"; }
+function rcptThanks(){ const t = liveConfig && liveConfig.rcptThanks; return (t == null || String(t).trim() === "") ? "Thank you! Visit again." : String(t); }
+function rcptGstNote(g){ if (!g || !g.enabled || !(liveConfig && liveConfig.rcptGstNoteOn)) return ""; return String((liveConfig.rcptGstNote || "").trim() || "*GST @ {rate}% under SAC {sac}").replace(/\{rate\}/g, g.rate).replace(/\{sac\}/g, g.sac || ""); }
+function rcptShow(k){ return !(liveConfig && liveConfig["rcptShow" + k] === false); }
+
 function cartItemName(chairName, packageLabel, unitTypeFallback){
   const type = chairName != null ? unitTypeOf(chairName) : (unitTypeFallback || "Chair");
-  return massagerNameFor(type) + "-" + packageLabel;
+  return svcItemName(type, packageLabel);
 }
 function tokenItemDisplayName(item){
   if (item.chairName != null) return cartItemName(item.chairName, item.packageLabel);
-  return massagerNameFor(item.unitType) + "-" + item.packageLabel;
+  return svcItemName(item.unitType, item.packageLabel);
 }
 function groupCartItemsClean(items){
   const map = {}; const order = [];
@@ -1107,10 +1129,45 @@ function pdfSafeText(v){
     .replace(/[\u201c\u201d]/g, '"').replace(/\u2026/g, "...")
     .replace(/[^\x00-\x7F]/g, "");
 }
+/* ======================= GST DATES + MALL SHARE BASIS -- 5 Dec 2026 =======================
+   Nothing stored on a bill changes. Every figure is worked out from Settings when shown, so all of
+   this can be switched on/off or re-dated at any time and every screen / statement / phone recalculates.
+   - gstEnabled + gstPrintFrom : bills made on/after this date print as TAX INVOICE with the CGST/SGST split
+   - gstTaxFrom                : reports, P&L, statements treat revenue on/after this date as GST-inclusive
+                                 ("" = same as the print date; can be earlier, e.g. the day the shop opened)
+   - gstRate, gstSac           : 5 and 999723 for physical well-being services
+   - mallShareBasis            : "gross" = Mall % of the full collection (as always), "base" = Mall % of the
+                                 value excluding our GST, from mallShareBaseFrom ("" = from the GST date)  */
+function gstTaxFrom(c){ if (!c) return ""; if (c.gstTaxFrom) return c.gstTaxFrom; return c.gstEnabled ? (c.gstPrintFrom || "0000-01-01") : ""; }
+function gstPrintOnFor(c, dateStr){ return !!(c && c.gstEnabled) && (!c.gstPrintFrom || dateStr >= c.gstPrintFrom); }
+function gstSnapNow(c){ return { enabled: gstPrintOnFor(c, todayStr()), rate: +c.gstRate || 0, gstin: c.gstin || "", sac: c.gstSac || "" }; }
+// GST inside the recorded total of [from, to] -- only the days on/after the GST date (or startAt, if later).
+// recFn(a, b) = recorded total of a sub-range; used only when the GST date falls inside the range.
+function gstMoney(c, from, to, total, recFn, startAt){
+  const T0 = gstTaxFrom(c), r = +(c && c.gstRate) || 0; if (!T0 || !r) return 0;
+  const T = startAt && startAt > T0 ? startAt : T0;
+  if (to < T) return 0;
+  const part = from >= T ? total : (recFn(T, to) || 0);
+  return part - part / (1 + r / 100);
+}
+function gstShareCalc(c, from, to, total, recFn){
+  const T = gstTaxFrom(c), gstAmount = gstMoney(c, from, to, total, recFn);
+  const onBase = !!c && c.mallShareBasis === "base";
+  const shareBase = onBase ? total - gstMoney(c, from, to, total, recFn, c.mallShareBaseFrom || "") : total;
+  return { gstRegistered: !!T && to >= T && (+c.gstRate || 0) > 0, gstRate: +(c && c.gstRate) || 0, gstAmount, baseRevenue: total - gstAmount,
+    shareBase, shareOnBase: onBase && shareBase < total - 0.005, gstPartial: !!T && from < T && to >= T };
+}
+// Tax lines at the top of a GST bill
+function gstHeadLines(g){ return (g && g.enabled) ? ["TAX INVOICE"].concat(g.gstin ? ["GSTIN: " + g.gstin] : []) : []; }
+// tax lines on a bill show paise (Rs.123.81), the rest of the bill stays in whole rupees
+function gstAmt(n, plain){ return (plain ? "Rs." : "\u20B9") + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function gstSacLabel(g){ return (g && g.enabled && g.sac) ? "SAC " + g.sac : ""; }
+
 function gstBreakup(amount, rate){
-  const taxable = amount / (1 + rate/100);
-  const totalTax = amount - taxable;
-  return { taxable, cgst: totalTax/2, sgst: totalTax/2 };
+  // (5 Dec) rounded to paise so Taxable + CGST + SGST = the bill total exactly
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const tax = r2(amount - amount / (1 + rate / 100)), cgst = r2(tax / 2);
+  return { taxable: r2(amount - tax), cgst, sgst: r2(tax - cgst) };
 }
 
 // ---- Receipts data (loaded on demand, NOT a permanent listener -- avoids an ever-growing
@@ -1127,7 +1184,9 @@ function invNoPrefix(dateStr){ return `${TCS_INVOICE_PREFIX}-FY${dateStr.slice(2
 // common case: Today, a month, a custom recent range). A range crossing a Dec->Jan boundary
 // can miss rows because "mm" resets past "dd" ordering -- flagged here rather than silently
 // risking a wrong/incomplete receipts list; ask before relying on this for a Dec-Jan range.
-async function loadReceiptsRange(from, to){
+let receiptsBusy = 0;
+async function loadReceiptsRange(from, to){ receiptsBusy++; try { return await loadReceiptsRange0(from, to); } finally { receiptsBusy--; } }
+async function loadReceiptsRange0(from, to){
   const fromPrefix = invNoPrefix(from), toPrefix = invNoPrefix(to);
   const [sessSnap, splitSnap, adjSnap, refSnap] = await Promise.all([
     fsDb.collection("sessions").where("date", ">=", from).where("date", "<=", to).get(),
@@ -1215,20 +1274,21 @@ function printReceiptSimple(sale){
   if (!w) { alert("Please allow pop-ups to print."); return; }
   const gst = sale.gst || { enabled:false, rate:18, gstin:"" };
   const gstRows = gst.enabled ? (() => { const b = gstBreakup(sale.total, gst.rate); return `
-    <tr><td>Taxable Value</td><td style="text-align:right;">${fmtMoney(b.taxable)}</td></tr>
-    <tr><td>CGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${fmtMoney(b.cgst)}</td></tr>
-    <tr><td>SGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${fmtMoney(b.sgst)}</td></tr>
-    ${gst.gstin ? `<tr><td>GSTIN</td><td style="text-align:right;">${escapeHtml(gst.gstin)}</td></tr>` : ""}`; })() : "";
+    <tr><td>Taxable Value</td><td style="text-align:right;">${gstAmt(b.taxable)}</td></tr>
+    <tr><td>CGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.cgst)}</td></tr>
+    <tr><td>SGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.sgst)}</td></tr>
+    ${gst.sac ? `<tr><td>SAC</td><td style="text-align:right;">${escapeHtml(gst.sac)}</td></tr>` : ""}`; })() : "";
   w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(sale.invoiceNo||"Receipt")}</title>
     <style>body{font-family:monospace;padding:16px;color:#000;} table{width:100%;border-collapse:collapse;font-size:13px;} td{padding:3px 0;} .line{border-top:1px dashed #000;margin:6px 0;} .total{font-weight:700;font-size:15px;} .center{text-align:center;}</style>
     </head><body>
     <div class="center" style="font-weight:700;font-size:16px;">${escapeHtml(liveConfig.businessName || "RRG Lounge")}</div>
+    ${gstHeadLines(gst).map(t => `<div class="center">${escapeHtml(t)}</div>`).join("")}
     <div class="line"></div>
     <table>
       <tr><td>Invoice No</td><td style="text-align:right;">${escapeHtml(sale.invoiceNo||"-")}</td></tr>
       <tr><td>Date</td><td style="text-align:right;">${dmy(new Date(sale.startTs))} ${sale.time}</td></tr>
-      <tr><td>Staff</td><td style="text-align:right;">${escapeHtml(sale.staff||"")}</td></tr>
-      ${sale.customerName ? `<tr><td>Customer</td><td style="text-align:right;">${escapeHtml(sale.customerName)}</td></tr>` : ""}
+      ${rcptShow("Staff") ? `<tr><td>Staff</td><td style="text-align:right;">${escapeHtml(sale.staff||"")}</td></tr>` : ""}
+      ${sale.customerName && rcptShow("Customer") ? `<tr><td>Customer</td><td style="text-align:right;">${escapeHtml(sale.customerName)}</td></tr>` : ""}
     </table>
     <div class="line"></div>
     <table>${sale.items.map(it => `<tr><td>${escapeHtml(it.name)} x${it.qty}</td><td style="text-align:right;">${fmtMoney(it.subtotal)}</td></tr>`).join("")}</table>
@@ -1238,7 +1298,8 @@ function printReceiptSimple(sale){
       <tr><td>Payment</td><td style="text-align:right;">${escapeHtml(sale.methodDisplay || sale.method)}</td></tr>
     </table>
     <div class="line"></div>
-    <div class="center">Thank you! Visit again.</div>
+    ${rcptGstNote(gst) ? `<div class="center">${escapeHtml(rcptGstNote(gst))}</div>` : ""}
+    <div class="center">${escapeHtml(rcptThanks())}</div>
     </body></html>`);
   w.document.close();
   w.onload = () => { w.focus(); w.print(); };
@@ -1250,9 +1311,10 @@ function exportReceiptPDFSimple(sale){
   const rightX = 138; let y = 14;
   doc.setFont("courier","bold"); doc.setFontSize(13);
   doc.text(pdfSafeText(liveConfig.businessName || "RRG Lounge"), 74, y, { align: "center" }); y += 8;
+  { const hl = gstHeadLines(sale.gst); if (hl.length) { doc.setFont("courier","normal"); doc.setFontSize(10); hl.forEach(t => { doc.text(pdfSafeText(t), 74, y - 2, { align: "center" }); y += 5; }); } }
   doc.setLineWidth(0.2); doc.line(10, y, rightX, y); y += 6;
   doc.setFont("courier","normal"); doc.setFontSize(10);
-  [["Invoice No", sale.invoiceNo||"-"], ["Date", dmy(new Date(sale.startTs)) + " " + sale.time], ["Staff", sale.staff||""], ["Customer", sale.customerName||""]].forEach(r => {
+  [["Invoice No", sale.invoiceNo||"-"], ["Date", dmy(new Date(sale.startTs)) + " " + sale.time], ["Staff", sale.staff||""], ["Customer", sale.customerName||""]].filter(r => rcptShow(r[0])).forEach(r => {
     doc.text(r[0], 10, y); doc.text(pdfSafeText(String(r[1])), rightX, y, { align: "right" }); y += 6;
   });
   doc.line(10, y, rightX, y); y += 6;
@@ -1261,7 +1323,7 @@ function exportReceiptPDFSimple(sale){
   const gst = sale.gst || { enabled:false, rate:18, gstin:"" };
   if (gst.enabled) {
     const b = gstBreakup(sale.total, gst.rate);
-    [["Taxable Value", fmtMoneyPDF(b.taxable)], [`CGST @ ${(gst.rate/2).toFixed(1)}%`, fmtMoneyPDF(b.cgst)], [`SGST @ ${(gst.rate/2).toFixed(1)}%`, fmtMoneyPDF(b.sgst)]].forEach(r => {
+    [["Taxable Value", gstAmt(b.taxable, true)], [`CGST @ ${(gst.rate/2).toFixed(1)}%`, gstAmt(b.cgst, true)], [`SGST @ ${(gst.rate/2).toFixed(1)}%`, gstAmt(b.sgst, true)]].concat(gst.sac ? [["SAC", String(gst.sac)]] : []).forEach(r => {
       doc.text(r[0], 10, y); doc.text(r[1], rightX, y, { align: "right" }); y += 6;
     });
     doc.line(10, y, rightX, y); y += 6;
@@ -1274,6 +1336,7 @@ function exportReceiptPDFSimple(sale){
 }
 
 function exportReceiptsExcel(){
+  if (receiptsBusy) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts match the current filter."); return; }
   const rows = invoices.map(inv => {
@@ -1294,6 +1357,7 @@ function exportReceiptsExcel(){
   XLSX.writeFile(wb, `Receipts_${receiptsFilterLabel()}.xlsx`);
 }
 function exportReceiptsPDFBulk(){
+  if (receiptsBusy) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts match the current filter."); return; }
   const { jsPDF } = window.jspdf;
@@ -1446,13 +1510,98 @@ function dmyShort(dateStr){
 let mallShareSessions = [], mallShareAdjustments = [], mallShareSplits = [], mallShareSettlements = [];
 let mallShareLoaded = false;
 
+/* ===== Mall Share: load only what's needed (4 Dec 2026) =====
+   Mall Share / statements no longer download every bill. They load ONLY the dates being looked at (today
+   by default; a chosen range when one is picked, with a message), plus small records (settlements,
+   adjustments, split payments). All-time and month-by-month figures (Overview, Cumulative Performance
+   page, month-to-date in the daily message) come from stats/dayTotals: one record of each day's recorded
+   total and bill count, kept up to date by the laptop dashboard (Admin). Days newer than that record are
+   loaded from the bills themselves, so nothing is missed. Every download insists on the server: on weak
+   internet it says so instead of quietly giving a part of the data. Analytics (all-time charts) still
+   downloads the full history -- only when opened, with a message. Settings -> Phone: Mall Share loading
+   (CONFIG.msLight, default on; off = the old full download). */
+let msCov = [], msAllLoaded = false, msDayTotals = null;
+const msNextDay = (d) => { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() + 1); return todayStrFromDate(x); };
+const msPrevDay = (d) => { const x = new Date(d + "T00:00:00"); x.setDate(x.getDate() - 1); return todayStrFromDate(x); };
+function msLight(){ return liveConfig.msLight !== false; }
+function msErrText(e){ const m = (e && e.message) || String(e); return /offline|server|unavailable|network|fetch|timeout|deadline/i.test(m) ? "weak or no internet \u2014 the full data couldn't be downloaded. Please try again." : m; }
+function msMsg(el, text){ if (el) el.innerHTML = `<p class="panel-help">${escapeHtml(text)}</p>`; }
+function msReset(){ mallShareLoaded = false; msAllLoaded = false; msCov = []; msDayTotals = null; mallShareSessions = []; msCov = []; }
+async function msGet(q){ return q.get({ source: "server" }); }   // never a silent part-copy from memory
+async function msLoadBase(){
+  const [adjSnap, splitSnap, settleSnap] = await Promise.all([msGet(fsDb.collection("invoiceAdjustments")), msGet(fsDb.collection("paymentSplits")), msGet(fsDb.collection("shareSettlements"))]);
+  mallShareAdjustments = adjSnap.docs.map(d => d.data()); mallShareSplits = splitSnap.docs.map(d => d.data()); mallShareSettlements = settleSnap.docs.map(d => d.data());
+  msDayTotals = null;
+  if (msLight()) { try { const t = await msGet(fsDb.collection("stats").doc("dayTotals")); msDayTotals = t.exists ? t.data() : null; } catch (e) { msDayTotals = null; } }
+  mallShareSessions = []; msCov = []; msAllLoaded = false;
+}
+// loaded date ranges (kept merged and sorted): [{from, to}, ...]
+function msCovers(from, to){ return msAllLoaded || msCov.some(c => from >= c.from && to <= c.to); }
+function msInCov(d){ return msCov.some(c => d >= c.from && d <= c.to); }
+async function msEnsureRange(from, to, el){
+  if (!from || !to || from > to || msCovers(from, to)) return;
+  // only the days in [from, to] not loaded yet
+  const gaps = []; let cur = from;
+  msCov.filter(c => !(c.to < from || c.from > to)).forEach(c => { if (cur < c.from) gaps.push([cur, msPrevDay(c.from)]); if (msNextDay(c.to) > cur) cur = msNextDay(c.to); });
+  if (cur <= to) gaps.push([cur, to]);
+  const have = new Set(mallShareSessions.map(s => s.id));
+  for (const [a, b] of gaps) {
+    msMsg(el, a === b ? `Downloading bills for ${dmyShort(a)}\u2026` : `Downloading bills ${dmyShort(a)} to ${dmyShort(b)}\u2026`);
+    const snap = await msGet(fsDb.collection("sessions").where("date", ">=", a).where("date", "<=", b));
+    snap.docs.forEach(d => { const id = parseInt(d.id, 10); if (!have.has(id)) { have.add(id); mallShareSessions.push(Object.assign({}, d.data(), { id })); } });
+    msCov.push({ from: a, to: b });
+  }
+  msCov.sort((x, y) => x.from < y.from ? -1 : 1);
+  const m = []; msCov.forEach(c => { const l = m[m.length - 1]; if (l && c.from <= msNextDay(l.to)) { if (c.to > l.to) l.to = c.to; } else m.push({ from: c.from, to: c.to }); }); msCov = m;
+}
+async function msEnsureAll(el){
+  if (msAllLoaded) return;
+  msMsg(el, "Downloading the full history (all bills) \u2014 this can take a while on mobile data\u2026");
+  await loadMallShareData();
+}
+// Mall Share tab / statements: small records + the dates asked for + any days newer than the daily-totals record
+async function msPrepare(from, to, el){
+  if (!mallShareLoaded) { msMsg(el, "Loading\u2026"); await msLoadBase(); mallShareLoaded = true; if (typeof mallShareLoadedAt !== "undefined") mallShareLoadedAt = Date.now(); }
+  if (msAllLoaded) return;
+  if (!msLight() || !msDayTotals || !msDayTotals.days) { await msEnsureAll(el); return; }   // no daily totals yet: the old way, once
+  const gap = msDayTotals.through ? msNextDay(msDayTotals.through) : todayStr(), today = todayStr();
+  await msEnsureRange(from, to, el);
+  if (gap <= today) await msEnsureRange(gap, today, el);
+}
+// Recorded total (UPI + Cash + Card + Pending, adjustments included) and bill count for any range:
+// loaded bills where loaded, the daily-totals record for the rest.
+function msPart(from, to, fn){
+  if (msCovers(from, to)) return fn(from, to);
+  let t = 0; msCov.forEach(c => { const a = from > c.from ? from : c.from, b = to < c.to ? to : c.to; if (a <= b) t += fn(a, b); });
+  return t;
+}
+function msTotalsOutside(from, to, i){
+  if (msAllLoaded) return 0;
+  let t = 0; const days = (msDayTotals && msDayTotals.days) || {};
+  for (const d in days) if (d >= from && d <= to && !msInCov(d)) t += +(days[d] && days[d][i]) || 0;
+  return t;
+}
+function msRecordedRaw(a, b){ const p = computeMdSummary(a, b).payAgg || {}; return ["UPI", "Cash", "Card", "Pending"].reduce((t, m) => t + (p[m] || 0), 0); }
+function msRecordedRange(from, to){ return msPart(from, to, msRecordedRaw) + msTotalsOutside(from, to, 0); }
+function msSessionsRange(from, to){ return msPart(from, to, (a, b) => computeMdSummary(a, b).totalSessions) + msTotalsOutside(from, to, 1); }
+// (5 Dec) Mall share of a recorded total, with the GST date + share basis from Settings
+function msShareOf(from, to, total){ return gstShareCalc(liveConfig, from, to, total, msRecordedRange).shareBase * (liveConfig.mdSharePercent / 100); }
+// [first date, last date] across loaded bills and the daily-totals record
+function msDateBounds(){
+  let lo = null, hi = null; const take = (d) => { if (!d) return; if (!lo || d < lo) lo = d; if (!hi || d > hi) hi = d; };
+  mallShareSessions.forEach(s => take(s.date));
+  if (!msAllLoaded && msDayTotals && msDayTotals.days) Object.keys(msDayTotals.days).forEach(take);
+  return lo ? [lo, hi] : [];
+}
+
 async function loadMallShareData(){
   const [sessSnap, adjSnap, splitSnap, settleSnap] = await Promise.all([
-    fsDb.collection("sessions").get(),
-    fsDb.collection("invoiceAdjustments").get(),
-    fsDb.collection("paymentSplits").get(),
-    fsDb.collection("shareSettlements").get()
+    msGet(fsDb.collection("sessions")),
+    msGet(fsDb.collection("invoiceAdjustments")),
+    msGet(fsDb.collection("paymentSplits")),
+    msGet(fsDb.collection("shareSettlements"))
   ]);
+  msAllLoaded = true; msCov = [];
   mallShareSessions = sessSnap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
   mallShareAdjustments = adjSnap.docs.map(d => d.data());
   mallShareSplits = splitSnap.docs.map(d => d.data());
@@ -1513,13 +1662,11 @@ function computeMdSummary(from, to){
 // (see file header note above for why that's correct, not a simplification of the real number).
 function paymentMethodFinal(rec){
   const totalRecorded = ["UPI","Cash","Card","Pending"].reduce((a,m) => a + (rec.payAgg[m] || 0), 0);
-  const gstRegistered = !!liveConfig.gstEnabled;
-  const gstRate = liveConfig.gstRate || 0;
-  const baseRevenue = gstRegistered ? totalRecorded / (1 + gstRate/100) : totalRecorded;
-  const gstAmount = gstRegistered ? totalRecorded - baseRevenue : 0;
-  const finalMdShare = baseRevenue * (rec.mdSharePercent / 100);
-  const finalOwnerShare = baseRevenue - finalMdShare;
-  return { finalTotalRevenue: totalRecorded, gstRegistered, gstRate, baseRevenue, gstAmount, finalMdShare, finalOwnerShare };
+  // (5 Dec) GST only from the GST date in Settings; Mall % on the full collection or on the value excl. GST (Settings)
+  const g = gstShareCalc(liveConfig, rec.periodFrom, rec.periodTo, totalRecorded, msRecordedRange);
+  const finalMdShare = g.shareBase * (rec.mdSharePercent / 100);
+  const finalOwnerShare = g.baseRevenue - finalMdShare;
+  return { finalTotalRevenue: totalRecorded, gstRegistered: g.gstRegistered, gstRate: g.gstRate, baseRevenue: g.baseRevenue, gstAmount: g.gstAmount, shareOnBase: g.shareOnBase, finalMdShare, finalOwnerShare };
 }
 function buildAdhocRec(from, to){
   const s = computeMdSummary(from, to);
@@ -1527,7 +1674,8 @@ function buildAdhocRec(from, to){
 }
 function mallShareForRange(from, to){
   if (from > to) return 0;
-  return paymentMethodFinal(buildAdhocRec(from, to)).finalMdShare;
+  if (msCovers(from, to)) return paymentMethodFinal(buildAdhocRec(from, to)).finalMdShare;
+  return msShareOf(from, to, msRecordedRange(from, to));   // dates not downloaded: from the daily totals
 }
 function settledAmountForRange(from, to){
   let total = 0;
@@ -1651,7 +1799,7 @@ function exportRevenueShareStatementPDF(rec){
     body: [
       [fin.gstRegistered ? "Total Revenue (incl. GST)" : "Total Revenue", fmtMoneyPDF(fin.finalTotalRevenue)],
       ...(fin.gstRegistered ? [[`GST (${fin.gstRate}%)`, fmtMoneyPDF(fin.gstAmount)], ["Base Revenue (excl. GST)", fmtMoneyPDF(fin.baseRevenue)]] : []),
-      [`Mall Share (${rec.mdSharePercent}%${fin.gstRegistered ? " of base" : ""})`, fmtMoneyPDF(fin.finalMdShare)]
+      [`Mall Share (${rec.mdSharePercent}%${fin.shareOnBase ? " of base" : ""})`, fmtMoneyPDF(fin.finalMdShare)]
     ],
     styles: { fontSize: 11, fontStyle: "bold" }, theme: "plain"
   });
@@ -1722,10 +1870,10 @@ function exportSettlementReportExcel(from, to, settlements){
    Mall Share owed / settled / status reuse this page's mallShareForRange etc.: those work off the
    RECORDED payment totals, exactly as the dashboard's do, so the figures are the same. */
 let admStmtCfg = null, admCashCounts = [];
-async function loadAdminStatementData(){
+async function loadAdminStatementData(from, to){
   const [cfgDoc, ccSnap] = await Promise.all([
     fsDb.collection("meta").doc("config").get(),
-    fsDb.collection("cashCounts").get()
+    (from && to ? fsDb.collection("cashCounts").where("date", ">=", from).where("date", "<=", to) : fsDb.collection("cashCounts")).get()
   ]);
   const v = (cfgDoc.data() || {}).value || {};
   admStmtCfg = {
@@ -1851,12 +1999,10 @@ function admPaymentMethodReconRows(rec){
   const totalRecorded = rows.reduce((a, r) => a + r.recorded, 0);
   const totalActual = rows.reduce((a, r) => a + r.actual, 0);
   const finalTotalRevenue = totalRecorded;
-  const gstRegistered = !!admStmtCfg.gstEnabled;
-  const gstRate = admStmtCfg.gstRate || 0;
-  const baseRevenue = gstRegistered ? finalTotalRevenue / (1 + gstRate / 100) : finalTotalRevenue;
-  const gstAmount = gstRegistered ? finalTotalRevenue - baseRevenue : 0;
-  const finalMdShare = baseRevenue * (rec.mdSharePercent / 100);
-  return { rows, totalRecorded, totalActual, totalVariance: totalActual - totalRecorded, finalTotalRevenue, gstRegistered, gstRate, baseRevenue, gstAmount, finalMdShare, finalOwnerShare: baseRevenue - finalMdShare };
+  const g = gstShareCalc(liveConfig, rec.periodFrom, rec.periodTo, finalTotalRevenue, (a, b) => { const p = admComputeMdSummary(a, b).payAgg || {}; return ["UPI", "Cash", "Card", "Pending"].reduce((t, m) => t + (p[m] || 0), 0); });
+  const gstRegistered = g.gstRegistered, gstRate = g.gstRate, baseRevenue = g.baseRevenue, gstAmount = g.gstAmount;
+  const finalMdShare = g.shareBase * (rec.mdSharePercent / 100);
+  return { rows, totalRecorded, totalActual, totalVariance: totalActual - totalRecorded, finalTotalRevenue, gstRegistered, gstRate, baseRevenue, gstAmount, shareOnBase: g.shareOnBase, finalMdShare, finalOwnerShare: baseRevenue - finalMdShare };
 }
 function admFyBoundsFor(dateStr){
   const d = dateStr ? new Date(dateStr) : new Date();
@@ -1865,11 +2011,11 @@ function admFyBoundsFor(dateStr){
 }
 // Dashboard's buildCumulativeRollupRows (page 2). Total Revenue per row = the recorded total, as there.
 function admBuildCumulativeRollupRows(){
-  const dates = mallShareSessions.map(s => s.date).sort();
+  const dates = msDateBounds();
   if (!dates.length) return [];
   const currentFY = admFyBoundsFor();
   const rows = [];
-  const revenueOf = (from, to) => paymentMethodFinal(buildAdhocRec(from, to)).finalTotalRevenue;
+  const revenueOf = (from, to) => msRecordedRange(from, to);
   for (let y = admFyBoundsFor(dates[0]).fyStartYear; y < currentFY.fyStartYear; y++) {
     const from = `${y}-04-01`, to = `${y+1}-03-31`;
     const totalRevenue = revenueOf(from, to);
@@ -1994,8 +2140,8 @@ async function admBuildRevenueShareStatementPDF(rec){
         [`GST (${recon.gstRate}%)`, fmtMoneyPDF(recon.gstAmount)],
         ["Base Revenue (excl. GST)", fmtMoneyPDF(recon.baseRevenue)]
       ] : []),
-      [`Mall Share (${rec.mdSharePercent}%${recon.gstRegistered ? " of base" : ""})`, fmtMoneyPDF(recon.finalMdShare)],
-      [`RRG Lounge Share (${100-rec.mdSharePercent}%${recon.gstRegistered ? " of base" : ""})`, fmtMoneyPDF(recon.finalOwnerShare)]
+      [`Mall Share (${rec.mdSharePercent}%${recon.shareOnBase ? " of base" : ""})`, fmtMoneyPDF(recon.finalMdShare)],
+      [`RRG Lounge Share${recon.gstRegistered ? " (after GST)" : ` (${100-rec.mdSharePercent}%)`}`, fmtMoneyPDF(recon.finalOwnerShare)]
     ],
     styles: { fontSize: 11, fontStyle: "bold" },
     theme: "plain"
@@ -2116,8 +2262,8 @@ function admBuildRevenueShareStatementExcel(rec){
       { A: `GST (${recon.gstRate}%)`, B: recon.gstAmount },
       { A: "Base Revenue (excl. GST)", B: recon.baseRevenue }
     ] : []),
-    { A: `Mall Share (${rec.mdSharePercent}%${recon.gstRegistered ? " of base" : ""})`, B: recon.finalMdShare },
-    { A: `RRG Lounge Share (${100-rec.mdSharePercent}%${recon.gstRegistered ? " of base" : ""})`, B: recon.finalOwnerShare }
+    { A: `Mall Share (${rec.mdSharePercent}%${recon.shareOnBase ? " of base" : ""})`, B: recon.finalMdShare },
+    { A: `RRG Lounge Share${recon.gstRegistered ? " (after GST)" : ` (${100-rec.mdSharePercent}%)`}`, B: recon.finalOwnerShare }
   ], { origin: -1, skipHeader: true });
   if (rec.cashRecon && rec.cashRecon.allReconciled) {
     const openTotals = rec.cashRecon.openingDenomTotals || {};
@@ -2149,7 +2295,8 @@ function admBuildRevenueShareStatementExcel(rec){
 // Admin's Export buttons: fresh logos/cash counts, build the file, then the Share sheet (iPhone)
 // or a normal download (laptop / phones without file sharing).
 async function adminExportRevenueShare(from, to, kind){
-  await loadAdminStatementData();
+  await msEnsureRange(from, to);
+  await loadAdminStatementData(from, to);
   const rec = admBuildAdhocRec(from, to);
   const name = `Revenue_Share_Statement_${rec.periodFrom}_to_${rec.periodTo}`;
   if (kind === "pdf") {
@@ -2172,8 +2319,9 @@ function dailyPerformanceSummaryText(date){
   const monthStart = date.slice(0, 7) + "-01";
   const dayPm = paymentMethodFinal(buildAdhocRec(date, date));
   const daySummary = computeMdSummary(date, date);
-  const cumPm = paymentMethodFinal(buildAdhocRec(monthStart, date));
-  const cumSummary = computeMdSummary(monthStart, date);
+  const cumRev = msRecordedRange(monthStart, date);   // month-to-date: loaded bills + daily totals
+  const cumPm = { finalTotalRevenue: cumRev, finalMdShare: msCovers(monthStart, date) ? paymentMethodFinal(buildAdhocRec(monthStart, date)).finalMdShare : msShareOf(monthStart, date, cumRev) };
+  const cumSummary = { totalSessions: msSessionsRange(monthStart, date) };
   const dateObj = new Date(date);
   const dayLabel = dateObj.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
   const cumFromLabel = new Date(monthStart).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
@@ -2201,7 +2349,10 @@ Thank you.`;
 function wireDailyPerformanceSummary(){
   const out = document.getElementById("dpsOutput"), dateEl = document.getElementById("dpsDate");
   if (!out || !dateEl) return;
-  const show = () => { out.value = dailyPerformanceSummaryText(dateEl.value || todayStr()); };
+  const show = async () => { const d = dateEl.value || todayStr(); out.value = "Loading\u2026";
+    try { await msEnsureRange(d, d); if (msDayTotals && msDayTotals.through) { const g = msNextDay(msDayTotals.through); if (g <= d) await msEnsureRange(g, d); } else if (msLight() && !msAllLoaded) await msEnsureAll(); }
+    catch (e) { out.value = msErrText(e); return; }
+    out.value = dailyPerformanceSummaryText(d); };
   show();
   dateEl.addEventListener("change", show);
   if (dateEl.showPicker) dateEl.addEventListener("click", () => { try { dateEl.showPicker(); } catch (_) {} });
@@ -2257,6 +2408,7 @@ function offerTapToShare(file){
   });
 }
 async function zipShownReceipts(btn){
+  if (receiptsBusy) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts in the list to zip."); return; }
   const label = (receiptsFilterFrom === receiptsFilterTo) ? receiptsFilterFrom : `${receiptsFilterFrom}_to_${receiptsFilterTo}`;
@@ -2702,11 +2854,9 @@ async function renderMallShareTab(){
   if (!el) return;
   el.classList.remove("op-grid");
   el.innerHTML = `<p class="panel-help">Loading\u2026</p>`;
-  if (!mallShareLoaded) {
-    try { await loadMallShareData(); }
-    catch (e) { el.innerHTML = `<p class="panel-help">Couldn't load Mall Share data: ${escapeHtml(e.message)}</p>`; return; }
-  }
-  const dates = mallShareSessions.map(s => s.date).sort();
+  try { await msPrepare(todayStr(), todayStr(), el); }   // (4 Dec) today only -- other dates load when picked
+  catch (e) { el.innerHTML = `<p class="panel-help">Couldn't load Mall Share data: ${escapeHtml(msErrText(e))}</p>`; return; }
+  const dates = msDateBounds();
   const earliest = dates[0] || todayStr();
   const todayS = todayStr();
 
@@ -2768,9 +2918,12 @@ async function renderMallShareTab(){
   document.getElementById("msOverviewSettled").textContent = fmtMoney(settledAmountForRange(earliest, todayS));
   document.getElementById("msOverviewOutstanding").textContent = fmtMoney(unsettledAmountForRange(earliest, todayS));
 
-  function renderRsrPreview(){
+  async function renderRsrPreview(){
     const from = document.getElementById("rsrFrom").value || earliest;
     const to = document.getElementById("rsrTo").value || todayS;
+    const pv = document.getElementById("rsrPreview");
+    try { await msEnsureRange(from, to, pv); } catch (e) { if (pv) pv.innerHTML = `<p class="panel-help">${escapeHtml(msErrText(e))}</p>`; return; }
+    if (!document.getElementById("rsrPreview")) return;
     const fin = paymentMethodFinal(buildAdhocRec(from, to));
     const settled = isRangeFullySettled(from, to);
     const covering = settled ? latestCoveringSettlement(from, to) : null;
@@ -2799,8 +2952,8 @@ async function renderMallShareTab(){
     document.getElementById("rsrTo").value = todayStrFromDate(lastMonthEnd);
     renderRsrPreview();
   });
-  document.getElementById("rsrExportPdfBtn").addEventListener("click", (e) => withBusyButton(e.target, async () => { const from = document.getElementById("rsrFrom").value || earliest; const to = document.getElementById("rsrTo").value || todayS; if (currentUserRole === "admin") await adminExportRevenueShare(from, to, "pdf"); else exportRevenueShareStatementPDF(buildAdhocRec(from, to)); }));
-  document.getElementById("rsrExportExcelBtn").addEventListener("click", (e) => withBusyButton(e.target, async () => { const from = document.getElementById("rsrFrom").value || earliest; const to = document.getElementById("rsrTo").value || todayS; if (currentUserRole === "admin") await adminExportRevenueShare(from, to, "excel"); else exportRevenueShareStatementExcel(buildAdhocRec(from, to)); }));
+  document.getElementById("rsrExportPdfBtn").addEventListener("click", (e) => withBusyButton(e.target, async () => { const from = document.getElementById("rsrFrom").value || earliest; const to = document.getElementById("rsrTo").value || todayS; await msEnsureRange(from, to); if (currentUserRole === "admin") await adminExportRevenueShare(from, to, "pdf"); else exportRevenueShareStatementPDF(buildAdhocRec(from, to)); }));
+  document.getElementById("rsrExportExcelBtn").addEventListener("click", (e) => withBusyButton(e.target, async () => { const from = document.getElementById("rsrFrom").value || earliest; const to = document.getElementById("rsrTo").value || todayS; await msEnsureRange(from, to); if (currentUserRole === "admin") await adminExportRevenueShare(from, to, "excel"); else exportRevenueShareStatementExcel(buildAdhocRec(from, to)); }));
 
   document.getElementById("srLast1Month").addEventListener("click", (e) => { markActiveQuickRange(e.target); const now = new Date(); document.getElementById("srFrom").value = todayStrFromDate(new Date(now.getFullYear(), now.getMonth()-1, now.getDate())); document.getElementById("srTo").value = todayS; });
   document.getElementById("srLast3Months").addEventListener("click", (e) => { markActiveQuickRange(e.target); const now = new Date(); document.getElementById("srFrom").value = todayStrFromDate(new Date(now.getFullYear(), now.getMonth()-3, now.getDate())); document.getElementById("srTo").value = todayS; });
@@ -3249,12 +3402,10 @@ async function renderAnalyticsTab(){
   if (!el) return;
   el.classList.remove("op-grid");
   el.innerHTML = `<p class="panel-help">Loading\u2026</p>`;
-  if (!mallShareLoaded) {
-    try { await loadMallShareData(); }
-    catch (e) { el.innerHTML = `<p class="panel-help">Couldn't load Analytics data: ${escapeHtml(e.message)}</p>`; return; }
-  }
+  try { if (!msAllLoaded) { if (!mallShareLoaded) { await msLoadBase(); mallShareLoaded = true; if (typeof mallShareLoadedAt !== "undefined") mallShareLoadedAt = Date.now(); } await msEnsureAll(el); } }   // all-time charts need every bill: downloaded only here
+  catch (e) { el.innerHTML = `<p class="panel-help">Couldn't load Analytics data: ${escapeHtml(msErrText(e))}</p>`; return; }
   const todayS = todayStr();
-  const dates = mallShareSessions.map(s => s.date).sort();
+  const dates = msDateBounds();
   const earliest = dates[0] || todayS;
   const now = new Date();
   const weekStart = todayStrFromDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay()));
@@ -3757,7 +3908,7 @@ async function checkoutMobile(){
         invoiceNo: thisInvoiceNo, date: todayStr(now), time: timeStr(now),
         chairName: null, unitType: item.unitType, packageLabel: item.packageLabel, durationMin: item.durationMin,
         amount: item.price, method, staff: staffId, status: "queued",
-        startTs: null, endTs: null, gst: { enabled: liveConfig.gstEnabled, rate: liveConfig.gstRate, gstin: liveConfig.gstin },
+        startTs: null, endTs: null, gst: gstSnapNow(liveConfig),
         paymentStatus: "paid", pendingGroupId: null,
         customerPhone: custPhone, customerName: custName,
         tokenNum: null, queuedAt: now.getTime()
@@ -3766,7 +3917,7 @@ async function checkoutMobile(){
         id: queueId, unitType: item.unitType, packageLabel: item.packageLabel,
         durationMin: item.durationMin, price: item.price, label: `${tokenTypeLabel(item.unitType)} Token`,
         addedAt: now.getTime(), paid: true, method, invoiceNo: thisInvoiceNo,
-        gst: { enabled: liveConfig.gstEnabled, rate: liveConfig.gstRate, gstin: liveConfig.gstin },
+        gst: gstSnapNow(liveConfig),
         customerName: custName, customerPhone: custPhone, sessionId
       };
       return { session, queueEntry };
