@@ -848,7 +848,7 @@ async function buildApp(){
 
   unsubs.push(fsDb.collection("meta").doc("config").onSnapshot(doc => {
     const config = (doc.data() || {}).value || {}; // stored as {key:"config", value:{...}}, not flat
-    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false };
+    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mallStmtShowGst: !!config.mallStmtShowGst, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false };
     const nameEl = document.getElementById("userNameLabel");
     if (nameEl) nameEl.textContent = currentStaffName(); // re-check now that the staff directory has loaded
     refreshTabBar(); // Book tab can appear/disappear live if mobileBookingEnabled is toggled
@@ -1157,6 +1157,8 @@ function gstShareCalc(c, from, to, total, recFn){
   return { gstRegistered: !!T && to >= T && (+c.gstRate || 0) > 0, gstRate: +(c && c.gstRate) || 0, gstAmount, baseRevenue: total - gstAmount,
     shareBase, shareOnBase: onBase && shareBase < total - 0.005, gstPartial: !!T && from < T && to >= T };
 }
+// (6 Dec) The Mall's copy of the statement hides our GST lines unless Settings says show them
+function mallStmtView(r, c){ if (!r || (c && c.mallStmtShowGst) || !r.gstRegistered) return r; return Object.assign({}, r, { gstRegistered: false, finalOwnerShare: r.finalTotalRevenue - r.finalMdShare }); }
 // Tax lines at the top of a GST bill
 function gstHeadLines(g){ return (g && g.enabled) ? ["TAX INVOICE"].concat(g.gstin ? ["GSTIN: " + g.gstin] : []) : []; }
 // tax lines on a bill show paise (Rs.123.81), the rest of the bill stays in whole rupees
@@ -1785,7 +1787,7 @@ function exportRevenueShareStatementPDF(rec){
     });
   }
 
-  const fin = paymentMethodFinal(rec);
+  const fin = mallStmtView(paymentMethodFinal(rec), liveConfig);
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 3,
     head: [["Payment Method", "Amount"]],
@@ -1806,7 +1808,7 @@ function exportRevenueShareStatementPDF(rec){
   doc.save(`Revenue_Share_Statement_${rec.periodFrom}_to_${rec.periodTo}.pdf`);
 }
 function exportRevenueShareStatementExcel(rec){
-  const fin = paymentMethodFinal(rec);
+  const fin = mallStmtView(paymentMethodFinal(rec), liveConfig);
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([
     [`Revenue Share Statement \u2014 ${liveConfig.businessName}`],
@@ -2112,7 +2114,7 @@ async function admBuildRevenueShareStatementPDF(rec){
     headStyles: { fillColor: [30,30,30], textColor: [230,190,80] }
   });
 
-  const recon = admPaymentMethodReconRows(rec);
+  const recon = mallStmtView(admPaymentMethodReconRows(rec), liveConfig);
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 3,
     head: [["Payment Method", "Recorded Amount", "Actual Amount", "Variance"]],
@@ -2244,7 +2246,7 @@ function admBuildRevenueShareStatementExcel(rec){
   const ws = XLSX.utils.json_to_sheet(headerRows, { skipHeader: true });
   XLSX.utils.sheet_add_json(ws, (rec.pkgOrder || []).map(k => ({ Package: k, Sessions: rec.pkgAgg[k].count, Revenue: rec.pkgAgg[k].revenue })), { origin: -1 });
   XLSX.utils.sheet_add_json(ws, [{}], { origin: -1, skipHeader: true });
-  const recon = admPaymentMethodReconRows(rec);
+  const recon = mallStmtView(admPaymentMethodReconRows(rec), liveConfig);
   XLSX.utils.sheet_add_json(ws, recon.rows.map(r => ({
     Method: r.method, "Recorded Amount": r.recorded, "Actual Amount": r.actual, Variance: r.variance
   })), { origin: -1 });
@@ -2932,7 +2934,7 @@ async function renderMallShareTab(){
       <table class="data-table">
         <tr><td>Period</td><td>${dmyShort(from)} to ${dmyShort(to)}</td></tr>
         <tr><td>Total Revenue</td><td>${fmtMoney(fin.finalTotalRevenue)}</td></tr>
-        <tr><td>Mall Share (${fin.finalTotalRevenue ? Math.round(fin.finalMdShare/fin.baseRevenue*100) : liveConfig.mdSharePercent}%)</td><td>${fmtMoney(fin.finalMdShare)}</td></tr>
+        <tr><td>Mall Share (${liveConfig.mdSharePercent}%)</td><td>${fmtMoney(fin.finalMdShare)}</td></tr>
         <tr><td>Settlement Status</td><td>${settled ? "\u2705 Settled" : "\u26A0 Pending"}</td></tr>
       </table>${settledWhy}`;
   }
