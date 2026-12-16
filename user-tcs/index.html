@@ -143,6 +143,10 @@ const FIREBASE_CONFIG = {
 firebase.initializeApp(FIREBASE_CONFIG);
 const fbAuth = firebase.auth();
 const fsDb = firebase.firestore();
+// (8 Dec) Every read on this page goes to the server. On a weak mobile connection the default read could quietly
+// answer from the page's memory instead -- bills already seen by another tab, but not cash counts -- so the Cash
+// tab showed "not entered" for counts saved on the laptop. Now a read that can't reach the server shows an error.
+const PH_SERVER = { source: "server" };
 
 const CASH_DENOMS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
 // TCS invoice numbers start with this (meta/config invoicePrefix at TCS). Change here if the format changes.
@@ -618,7 +622,7 @@ let currentAdminLevel = null; // "master" | "limited" for Admin logins
 async function loadPhoneAdminLevel(){
   currentAdminLevel = null;
   if (currentUserRole !== "admin" || !fbAuth.currentUser) return;
-  try { const d = await fsDb.collection("users").doc(fbAuth.currentUser.uid).get(); currentAdminLevel = (d.exists && d.data().adminLevel === "limited") ? "limited" : "master"; }
+  try { const d = await fsDb.collection("users").doc(fbAuth.currentUser.uid).get(PH_SERVER); currentAdminLevel = (d.exists && d.data().adminLevel === "limited") ? "limited" : "master"; }
   catch (e) { currentAdminLevel = "master"; }
 }
 function phoneKind(){ return currentUserRole === "admin" ? (currentAdminLevel === "limited" ? "admin_limited" : "admin_full") : currentUserRole; }
@@ -1191,10 +1195,10 @@ async function loadReceiptsRange(from, to){ receiptsBusy++; try { return await l
 async function loadReceiptsRange0(from, to){
   const fromPrefix = invNoPrefix(from), toPrefix = invNoPrefix(to);
   const [sessSnap, splitSnap, adjSnap, refSnap] = await Promise.all([
-    fsDb.collection("sessions").where("date", ">=", from).where("date", "<=", to).get(),
-    fsDb.collection("paymentSplits").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(),
-    fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(),
-    fsDb.collection("txnRefs").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get()
+    fsDb.collection("sessions").where("date", ">=", from).where("date", "<=", to).get(PH_SERVER),
+    fsDb.collection("paymentSplits").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(PH_SERVER),
+    fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(PH_SERVER),
+    fsDb.collection("txnRefs").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(PH_SERVER)
   ]);
   receiptsSessions = sessSnap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
   receiptsSplits = splitSnap.docs.map(d => d.data());
@@ -1217,8 +1221,10 @@ function invoicesFromSessions(){
   for (const s of receiptsSessions) {
     if (!s.invoiceNo) continue;
     if (!map[s.invoiceNo]) {
-      const checkoutTs = new Date(s.date + "T" + s.time).getTime() || Date.now();
-      map[s.invoiceNo] = { invoiceNo: s.invoiceNo, date: s.date, time: s.time, startTs: checkoutTs, staff: s.staff, method: s.method, gst: s.gst, customerName: s.customerName || null, sessions: [] };
+      // (8 Dec) Pay Later bills: the bill date/time is when it was paid (invoice made), not when the chair was booked
+      const bD = s.billDate || s.date, bT = s.billTime || s.time;
+      const checkoutTs = new Date(bD + "T" + bT).getTime() || Date.now();
+      map[s.invoiceNo] = { invoiceNo: s.invoiceNo, date: bD, time: bT, startTs: checkoutTs, staff: s.staff, method: s.method, gst: s.gst, customerName: s.customerName || null, sessions: [] };
       order.push(s.invoiceNo);
     }
     map[s.invoiceNo].sessions.push(s);
@@ -1874,8 +1880,8 @@ function exportSettlementReportExcel(from, to, settlements){
 let admStmtCfg = null, admCashCounts = [];
 async function loadAdminStatementData(from, to){
   const [cfgDoc, ccSnap] = await Promise.all([
-    fsDb.collection("meta").doc("config").get(),
-    (from && to ? fsDb.collection("cashCounts").where("date", ">=", from).where("date", "<=", to) : fsDb.collection("cashCounts")).get()
+    fsDb.collection("meta").doc("config").get(PH_SERVER),
+    (from && to ? fsDb.collection("cashCounts").where("date", ">=", from).where("date", "<=", to) : fsDb.collection("cashCounts")).get(PH_SERVER)
   ]);
   const v = (cfgDoc.data() || {}).value || {};
   admStmtCfg = {
@@ -2571,16 +2577,17 @@ let cashTabDate = null, cashTabData = null, cashTabEditing = {};
 async function loadCashTabData(date){
   const prefix = invNoPrefix(date);
   const [s, sp, adj, cc] = await Promise.all([
-    fsDb.collection("sessions").where("date", "==", date).get(),
-    fsDb.collection("paymentSplits").where("invoiceNo", ">=", prefix).where("invoiceNo", "<", prefix + "\uf8ff").get(),
-    fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", prefix).where("invoiceNo", "<", prefix + "\uf8ff").get(),
-    fsDb.collection("cashCounts").where("date", "==", date).get()
+    fsDb.collection("sessions").where("date", "==", date).get(PH_SERVER),
+    fsDb.collection("paymentSplits").where("invoiceNo", ">=", prefix).where("invoiceNo", "<", prefix + "\uf8ff").get(PH_SERVER),
+    fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", prefix).where("invoiceNo", "<", prefix + "\uf8ff").get(PH_SERVER),
+    fsDb.collection("cashCounts").where("date", "==", date).get(PH_SERVER)
   ]);
   cashTabData = { date,
     sessions: s.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })),
     splits: sp.docs.map(d => d.data()), adjs: adj.docs.map(d => d.data()),
     rawCounts: cc.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })) };
   cashTabData.counts = cashLatestOnly(cashTabData.rawCounts); // a count saved twice for the day: the latest one counts
+  cashTabData.loadedAt = Date.now();
 }
 // Same as the dashboard's paymentMethodTotalsForDate, on this day's loaded records
 function cashTabMethodTotals(){
@@ -2627,7 +2634,7 @@ async function saveCashCount(record, prev){
   let extras = [];
   if (CASH_ONE_PER_DAY.includes(record.type)) {
     try {
-      const snap = await fsDb.collection("cashCounts").where("date", "==", record.date).get();
+      const snap = await fsDb.collection("cashCounts").where("date", "==", record.date).get(PH_SERVER);
       const same = snap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })).filter(c => c.type === record.type).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
       if (same.length) { prev = same[0]; extras = same.slice(1); }
     } catch (e) { /* offline: fall back to what's on screen */ }
@@ -2649,7 +2656,7 @@ async function renderCashTab(force){
   const root = document.getElementById("cashTabRoot");
   if (!force && root && root.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return; // don't wipe what's being typed
   if (!cashTabDate) cashTabDate = todayStr();
-  if (!cashTabData || cashTabData.date !== cashTabDate || force) {
+  if (!cashTabData || cashTabData.date !== cashTabDate || force || Date.now() - (cashTabData.loadedAt || 0) > 20000) { // (8 Dec) reload when older than 20 s
     el.innerHTML = `<p class="panel-help">Loading\u2026</p>`;
     try { await loadCashTabData(cashTabDate); }
     catch (e) { el.innerHTML = `<p class="panel-help">Couldn't load the Cash Register: ${escapeHtml(e.message)}</p>`; return; }
@@ -2678,7 +2685,7 @@ async function renderCashTab(force){
       ${(() => { const g = cashDuplicateGroups(D.rawCounts || []); return g.length ? `<div style="border:1px solid #e6a23c; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:13px;">\u26A0 ${g.map(x => `<b>${escapeHtml(CASH_TYPE_LABEL[x.type] || x.type)}</b> saved ${x.others.length + 1} times (${[x.latest].concat(x.others).map(r => `${escapeHtml(r.staff || "")} ${escapeHtml(r.time || "")} ${fmtMoney(r.total || 0)}`).join(" / ")})`).join("; ")} \u2014 showing the latest. <button class="btn btn-primary btn-small" id="cashDupMerge">Merge into one</button></div>` : ""; })()}
       <p class="panel-help">TCS staff count in the shop's offline file: their counts show here only after they press "Send to Firebase". Enter a count here only when staff will NOT enter the same one in the shop file, or it will be saved twice.</p>
       <div class="btn-group"><div class="filter-field">Date<input type="date" id="cashDate" value="${cashTabDate}" max="${todayStr()}"></div>
-        <button class="btn btn-outline btn-small" id="cashRefresh">Refresh</button></div>
+        <button class="btn btn-outline btn-small" id="cashRefresh">Refresh</button> <span class="panel-help">Updated ${new Date(D.loadedAt || Date.now()).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span></div>
       <table class="data-table" style="margin-top:8px;">
         <tr><td>Opening Float</td><td>${opening ? fmtMoney(opening.total) : "\u2014 not entered"}</td></tr>
         <tr><td>Cash collected</td><td>${fmtMoney(T.Cash.amount)} (${T.Cash.count})</td></tr>
@@ -2806,7 +2813,7 @@ async function renderCashBoxPhone(D, T){
   const base = new Date(D.date + "T12:00:00").getTime(), days = [];
   for (let i = 0; i < 15; i++) days.push(todayStrFromDate(new Date(base - i * 86400000))); // this day + the 14 before (enough to find "last night")
   try {
-    const snap = await fsDb.collection("cashCounts").where("date", "in", days).get();
+    const snap = await fsDb.collection("cashCounts").where("date", "in", days).get(PH_SERVER);
     cashBoxRecent = snap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
   } catch (e) { box.innerHTML = `<p class="panel-help">Couldn't load the Change Box: ${escapeHtml(e.message)}</p>`; return; }
   const R = changeBoxCompute(cashBoxRecent, D.date, T.Cash.amount), now = changeBoxNow(cashBoxRecent);
@@ -3174,7 +3181,7 @@ async function startFromQueue(qid, chairName){
   try {
     if (!q.sessionId) { alert("This token has no linked record \u2014 please start it from the main dashboard instead."); return false; }
     const sessionRef = fsDb.collection("sessions").doc(String(q.sessionId));
-    const sessionSnap = await sessionRef.get();
+    const sessionSnap = await sessionRef.get(PH_SERVER);
     if (!sessionSnap.exists) { alert("Couldn't find this booking's record \u2014 please start it from the main dashboard instead."); return false; }
     // Both writes MUST land together -- on a flaky mobile connection, doing these as two
     // separate sequential calls meant a dropped second call (the queue delete) could leave the
@@ -3891,7 +3898,7 @@ async function checkoutMobile(){
 
     async function selfHealFloor(){
       try {
-        const snap = await fsDb.collection("sessions").where("date", "==", todayStr(now)).get();
+        const snap = await fsDb.collection("sessions").where("date", "==", todayStr(now)).get(PH_SERVER);
         let max = 0;
         snap.forEach(doc => {
           const inv = doc.data().invoiceNo;
@@ -4002,5 +4009,6 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 </script>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build TCS 08/12/2026 (b)</div>
 </body>
 </html>
