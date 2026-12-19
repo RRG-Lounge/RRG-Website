@@ -152,7 +152,11 @@ const fsDb = firebase.firestore();
 // (8 Dec) Every read on this page goes to the server. On a weak mobile connection the default read could quietly
 // answer from the page's memory instead -- bills already seen by another tab, but not cash counts -- so the Cash
 // tab showed "not entered" for counts saved on the laptop. Now a read that can't reach the server shows an error.
-const PH_SERVER = { source: "server" };
+// (19 Dec) Reads use Firebase's normal mode again (server first; a saved copy only when the server can't be
+// reached), plus automatic long-polling for mobile networks that block the streaming connection. 08b's
+// "server only" turned a slow mobile connection into blank tabs / "couldn't connect". The Cash tab marks a saved copy.
+const PH_SERVER = {};
+try { fsDb.settings({ experimentalAutoDetectLongPolling: true, merge: true }); } catch (e) { /* already in use -- fine */ }
 
 const CASH_DENOMS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
 let liveConfig = { chairOrder: [], disabledUnits: [], unitTypes: {}, staff: [], businessName: "RRG Lounge", mdSharePercent: 30, gstEnabled: false, gstRate: 18, mdName: "", packages: {}, paymentMethods: [], defaultPaymentMethod: "UPI", invoicePrefix: "RRG", gstin: "", mobileBookingEnabled: false, timesUpAlertRules: [], adminPhoneTools: {}, shopHours: null, changeBoxEnabled: true, phoneAccess: {} };
@@ -2734,7 +2738,9 @@ async function loadCashTabData(date){
     rawCounts: cc.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })) };
   cashTabData.counts = cashLatestOnly(cashTabData.rawCounts); // a count saved twice for the day: the latest one counts
   cashTabData.loadedAt = Date.now();
+  cashTabData.fromCache = [s, sp, adj, cc].some(x => x.metadata && x.metadata.fromCache);
 }
+let cashTabBgLoading = false;
 // Same as the dashboard's paymentMethodTotalsForDate, on this day's loaded records
 function cashTabMethodTotals(){
   const D = cashTabData, totals = { Cash: { amount: 0, count: 0 }, UPI: { amount: 0, count: 0 }, Card: { amount: 0, count: 0 } };
@@ -2802,10 +2808,14 @@ async function renderCashTab(force){
   const root = document.getElementById("cashTabRoot");
   if (!force && root && root.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return; // don't wipe what's being typed
   if (!cashTabDate) cashTabDate = todayStr();
-  if (!cashTabData || cashTabData.date !== cashTabDate || force || Date.now() - (cashTabData.loadedAt || 0) > 20000) { // (8 Dec) reload when older than 20 s
+  if (!cashTabData || cashTabData.date !== cashTabDate || force) {
     el.innerHTML = `<p class="panel-help">Loading\u2026</p>`;
     try { await loadCashTabData(cashTabDate); }
     catch (e) { el.innerHTML = `<p class="panel-help">Couldn't load the Cash Register: ${escapeHtml(e.message)}</p>`; return; }
+  } else if (!cashTabBgLoading && Date.now() - (cashTabData.loadedAt || 0) > 30000) {
+    // (19 Dec) older than 30 s: keep showing it and refresh quietly in the background (no blank "Loading" screen)
+    cashTabBgLoading = true; const d0 = cashTabDate;
+    loadCashTabData(d0).then(() => { cashTabBgLoading = false; if (currentTab === "cash" && cashTabDate === d0) render(); }, () => { cashTabBgLoading = false; });
   }
   const D = cashTabData, T = cashTabMethodTotals();
   const opening = D.counts.find(c => c.type === "opening"), closing = D.counts.find(c => c.type === "closing");
@@ -2830,7 +2840,7 @@ async function renderCashTab(force){
       <div class="panel-title">Cash Register</div>
       ${(() => { const g = cashDuplicateGroups(D.rawCounts || []); return g.length ? `<div style="border:1px solid #e6a23c; border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:13px;">\u26A0 ${g.map(x => `<b>${escapeHtml(CASH_TYPE_LABEL[x.type] || x.type)}</b> saved ${x.others.length + 1} times (${[x.latest].concat(x.others).map(r => `${escapeHtml(r.staff || "")} ${escapeHtml(r.time || "")} ${fmtMoney(r.total || 0)}`).join(" / ")})`).join("; ")} \u2014 showing the latest. <button class="btn btn-primary btn-small" id="cashDupMerge">Merge into one</button></div>` : ""; })()}
       <div class="btn-group"><div class="filter-field">Date<input type="date" id="cashDate" value="${cashTabDate}" max="${todayStr()}"></div>
-        <button class="btn btn-outline btn-small" id="cashRefresh">Refresh</button> <span class="panel-help">Updated ${new Date(D.loadedAt || Date.now()).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span></div>
+        <button class="btn btn-outline btn-small" id="cashRefresh">Refresh</button> <span class="panel-help">Updated ${new Date(D.loadedAt || Date.now()).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}${D.fromCache ? ' \u00b7 <b style="color:#b3541e;">saved copy \u2014 no server connection, tap Refresh</b>' : ""}</span></div>
       <table class="data-table" style="margin-top:8px;">
         <tr><td>Opening Float</td><td>${opening ? fmtMoney(opening.total) : "\u2014 not entered"}</td></tr>
         <tr><td>Cash collected</td><td>${fmtMoney(T.Cash.amount)} (${T.Cash.count})</td></tr>
@@ -4959,6 +4969,6 @@ if (!window.__ppWired) { window.__ppWired = true;
 
 
 </script>
-<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 08/12/2026 (b)</div>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 19/12/2026 (a)</div>
 </body>
 </html>
