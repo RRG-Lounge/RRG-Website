@@ -816,7 +816,10 @@ function refreshTabBar(){
   });
 }
 
+// the mall login has its own page (mall-jct.html, same folder); if that file is not there, this page works as before
+async function toMallPage(){ if (currentUserRole !== "mall_admin") return false; try { if (!(await fetch("mall-jct.html", { method: "HEAD", cache: "no-store" })).ok) return false; } catch (e) { return false; } location.replace("mall-jct.html"); return true; }
 async function buildApp(){
+  if (await toMallPage()) return;
   if (!mallsList.length) await loadMallsList();
   await loadVisibilityConfig();
   await loadPhoneAdminLevel();
@@ -1208,16 +1211,22 @@ function invNoPrefix(dateStr){ return `RRG-FY${dateStr.slice(2,4)}-${dateStr.sli
 // common case: Today, a month, a custom recent range). A range crossing a Dec->Jan boundary
 // can miss rows because "mm" resets past "dd" ordering -- flagged here rather than silently
 // risking a wrong/incomplete receipts list; ask before relying on this for a Dec-Jan range.
-let receiptsBusy = 0;
+let receiptsBusy = 0, receiptsWant = null;
+const receiptsReady = () => !receiptsBusy && (!receiptsWant || (receiptsLoadedRange && receiptsLoadedRange.from === receiptsWant.from && receiptsLoadedRange.to === receiptsWant.to));
 async function loadReceiptsRange(from, to){ receiptsBusy++; try { return await loadReceiptsRange0(from, to); } finally { receiptsBusy--; } }
+/* 31 Dec: Firebase may answer from this browser's copy when the connection drops for a moment, and that copy has only today's bills. Such an answer is asked again from the server; if that fails too, the page says so and no file can be made */
+async function rcGet(q){ let s = await q.get(PH_SERVER); if (!s.metadata || !s.metadata.fromCache) return s; for (let i = 0; i < 3; i++) { try { return await q.get({ source: "server" }); } catch (e) { await new Promise(r => setTimeout(r, 1500)); } } throw new Error("the internet connection is weak, so the full list couldn't be read. Please choose the month again."); }
+let _rrSeq = 0;
 async function loadReceiptsRange0(from, to){
+  const seq = ++_rrSeq;
   const fromPrefix = invNoPrefix(from), toPrefix = invNoPrefix(to);
   const [sessSnap, splitSnap, adjSnap, refSnap] = await Promise.all([
-    fsDb.collection("sessions").where("date", ">=", from).where("date", "<=", to).get(PH_SERVER),
-    fsDb.collection("paymentSplits").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(PH_SERVER),
-    fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(PH_SERVER),
-    fsDb.collection("txnRefs").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff").get(PH_SERVER)
+    rcGet(fsDb.collection("sessions").where("date", ">=", from).where("date", "<=", to)),
+    rcGet(fsDb.collection("paymentSplits").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff")),
+    rcGet(fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff")),
+    rcGet(fsDb.collection("txnRefs").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff"))
   ]);
+  if (seq !== _rrSeq) return; // a slower, older load must not replace the newer one
   receiptsSessions = sessSnap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
   receiptsSplits = splitSnap.docs.map(d => d.data());
   receiptsAdjustments = adjSnap.docs.map(d => d.data());
@@ -1449,7 +1458,7 @@ function exportReceiptPDFSimple(sale){
 }
 
 function exportReceiptsExcel(){
-  if (receiptsBusy) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
+  if (!receiptsReady()) { alert("The full list is not loaded yet. Please wait until the bills are shown, or choose the month again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts match the current filter."); return; }
   const rows = invoices.map(inv => {
@@ -1467,10 +1476,10 @@ function exportReceiptsExcel(){
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Receipts");
-  XLSX.writeFile(wb, `Receipts_${receiptsFilterLabel()}.xlsx`);
+  XLSX.writeFile(wb, `JCT-A_Receipts_${receiptsFilterLabel()}.xlsx`);
 }
 function exportReceiptsPDFBulk(){
-  if (receiptsBusy) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
+  if (!receiptsReady()) { alert("The full list is not loaded yet. Please wait until the bills are shown, or choose the month again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts match the current filter."); return; }
   const { jsPDF } = window.jspdf;
@@ -1492,7 +1501,7 @@ function exportReceiptsPDFBulk(){
     styles: { fontSize: 8 },
     headStyles: { fillColor: [30,30,30], textColor: [230,190,80] }
   });
-  doc.save(`Receipts_${receiptsFilterLabel()}.pdf`);
+  doc.save(`JCT-A_Receipts_${receiptsFilterLabel()}.pdf`);
 }
 
 async function renderReceiptsTab(){
@@ -1546,6 +1555,7 @@ async function renderReceiptsTab(){
 }
 
 async function refetchAndRenderReceipts(){
+  if (receiptsFilterMonth !== "" && receiptsFilterYear === "") { const t = todayStr(), m = parseInt(receiptsFilterMonth, 10) + 1; receiptsFilterYear = String(+t.slice(0, 4) - (m > +t.slice(5, 7) ? 1 : 0)); const y = document.getElementById("rYear"); if (y) y.value = receiptsFilterYear; } // a month alone asked for every bill since the start
   // Year/Month filter searches across that whole span; a plain From/To searches just that range.
   const from = (receiptsFilterYear || receiptsFilterMonth)
     ? `${receiptsFilterYear || "2020"}-${receiptsFilterMonth !== "" ? String(parseInt(receiptsFilterMonth,10)+1).padStart(2,"0") : "01"}-01`
@@ -1553,14 +1563,17 @@ async function refetchAndRenderReceipts(){
   const to = (receiptsFilterYear || receiptsFilterMonth)
     ? `${receiptsFilterYear || "2035"}-${receiptsFilterMonth !== "" ? String(parseInt(receiptsFilterMonth,10)+1).padStart(2,"0") : "12"}-31`
     : receiptsFilterTo;
+  receiptsWant = { from, to }; const mine = receiptsWant;
   const tableEl = document.getElementById("rTable");
   if (tableEl) tableEl.innerHTML = `<tbody><tr><td>Loading\u2026</td></tr></tbody>`;
   try {
     await loadReceiptsRange(from, to);
   } catch (e) {
+    if (receiptsWant !== mine) return;
     if (tableEl) tableEl.innerHTML = `<tbody><tr><td>Couldn't load receipts: ${escapeHtml(e.message)}</td></tr></tbody>`;
     return;
   }
+  if (receiptsWant !== mine) return;
   renderReceiptsTable();
 }
 
@@ -2550,7 +2563,7 @@ function offerTapToShare(file){
   ]);
 }
 async function zipShownReceipts(btn){
-  if (receiptsBusy) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
+  if (!receiptsReady()) { alert("The full list is not loaded yet. Please wait until the bills are shown, or choose the month again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts in the list to zip."); return; }
   const label = (receiptsFilterFrom === receiptsFilterTo) ? receiptsFilterFrom : `${receiptsFilterFrom}_to_${receiptsFilterTo}`;
@@ -4969,6 +4982,6 @@ if (!window.__ppWired) { window.__ppWired = true;
 
 
 </script>
-<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 19/12/2026 (a)</div>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 31/12/2026 (b)</div>
 </body>
 </html>
