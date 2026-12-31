@@ -586,6 +586,8 @@ const PHONE_FEATURES = [
   { key: "dailySummary",      label: "Mall Share: Daily Performance Summary (copy / share)",      levels: ["hidden", "show"],         roles: ["admin"] },
   { key: "revenueShare",      label: "Mall Share: Revenue Share PDF / Excel + Settlement Report", levels: ["hidden", "show"],         roles: ["admin"] },
   { key: "cash",              label: "Cash tab (Cash Register + Change Box)",                     levels: ["hidden", "view", "edit"], roles: ["staff", "admin"] },
+  { key: "unitToggle",        label: "Switch a machine on / off (Queue tab)",                       levels: ["hidden", "edit"],         roles: ["staff", "admin"] },
+  { key: "dayCheck",          label: "Daily check (does the day tally; correct a refund, move cash / UPI)", levels: ["hidden", "view", "edit"], roles: ["admin"] },
   { key: "cashOwner",         label: "Cash: owner Taken out / Put in",                            levels: ["hidden", "edit"],         roles: ["admin"] },
   { key: "posPhoto",          label: "Cash: attach POS slip photo",                              levels: ["hidden", "edit"],         roles: ["staff", "admin"] },
   { key: "analytics",         label: "Analytics tab",                                             levels: ["hidden", "show"],         roles: ["staff", "admin", "mall_admin"] },
@@ -610,6 +612,8 @@ function phoneAccessBuiltIn(kind, key, cfg, mallVisible){
   if (kind === "staff") return (key === "queue" || key === "book" || key === "attendance" || key === "usbPrint") ? "show" : "hidden"; // JCT: own clock-in + USB printing (still needs the switch on)
   if (["queue", "book", "operations", "receipts"].includes(key)) return "show";
   if (kind === "admin_limited") return "hidden";
+  if (key === "unitToggle") return "edit"; // Owner / Master Admin; staff only when given
+  if (key === "dayCheck") return "edit"; // Owner / Master Admin; limited Admins only when given
   switch (key) {
     case "phoneSettings": case "attendance": case "staffProfiles": case "usbPrint": return "show"; // JCT: HR tabs still need HR set up (see computeVisibleTabs)
     case "receiptsZip": return apt.receiptsZip ? "show" : "hidden";
@@ -666,7 +670,7 @@ function openReceiptEditor(invoiceNo){
   ov.id = "receiptEditOverlay";
   ov.style.cssText = "position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:10001; display:flex; align-items:flex-start; justify-content:center; padding:16px; overflow-y:auto;";
   ov.innerHTML = `<div class="panel" style="max-width:460px; width:100%; margin:0;">
-    <div class="panel-title">${escapeHtml(inv.invoiceNo)}</div>
+    <div class="panel-title">${escapeHtml(dispNo(inv.invoiceNo))}</div>
     <p class="panel-help">${escapeHtml(inv.date)} ${escapeHtml(inv.time || "")} · Total ${fmtMoney(total)}</p>
     <div style="font-weight:600; margin-top:6px;">Payment</div>
     <select id="reMethod" style="width:100%; margin-top:4px;">
@@ -712,7 +716,7 @@ function openReceiptEditor(invoiceNo){
       if (Math.round((cashAmt + upiAmt) * 100) !== Math.round(total * 100)) { $("reStatus").textContent = `Cash + UPI (${fmtMoney(cashAmt + upiAmt)}) must equal the bill total (${fmtMoney(total)}).`; return; }
       splitsToSave = [{ method: "Cash", amount: cashAmt }, { method: "UPI", amount: upiAmt }].filter(s => s.amount > 0);
     }
-    if (!confirm(`Change payment for ${inv.invoiceNo} to ${newMethod === "Split" ? splitMethodLabel({ splits: splitsToSave }) : newMethod}? This updates the Cash / UPI totals for that day.`)) return;
+    if (!confirm(`Change payment for ${dispNo(inv.invoiceNo)} to ${newMethod === "Split" ? splitMethodLabel({ splits: splitsToSave }) : newMethod}? This updates the Cash / UPI totals for that day.`)) return;
     try {
       for (const s of inv.sessions) {
         const upd = { method: newMethod };
@@ -731,7 +735,7 @@ function openReceiptEditor(invoiceNo){
     const amount = parseFloat($("reAdjAmount").value);
     if (isNaN(amount) || amount === 0) { $("reStatus").textContent = "Enter a non-zero amount."; return; }
     const method = $("reAdjMethod").value;
-    if (!confirm(`Add "${label}": ${amount >= 0 ? "+" : ""}${fmtMoney(amount)} (${method}) to ${inv.invoiceNo}?`)) return;
+    if (!confirm(`Add "${label}": ${amount >= 0 ? "+" : ""}${fmtMoney(amount)} (${method}) to ${dispNo(inv.invoiceNo)}?`)) return;
     try { await fsDb.collection("invoiceAdjustments").doc(inv.invoiceNo).set({ invoiceNo: inv.invoiceNo, label, amount, method, staff: currentStaffName(), time: timeStr(new Date()) }); await done("✅ Adjustment saved."); }
     catch (e) { fail(e); }
   });
@@ -781,6 +785,7 @@ function computeVisibleTabs(){
   if (can("receipts")) allTabs.push({ id: "receipts", label: "Receipts" });
   if (can("mdshare")) allTabs.push({ id: "mdshare", label: "Mall Share" });
   if (can("cash")) allTabs.push({ id: "cash", label: "Cash" });
+  if (dyCfg(liveConfig).on && can("dayCheck")) allTabs.push({ id: "daycheck", label: "Daily check" });
   if (can("analytics")) allTabs.push({ id: "analytics", label: "Analytics" });
   if (can("attendance") && hrPhoneShowTab()) allTabs.push({ id: "attendance", label: "Attendance" }); // JCT HR: still needs clock-in set up
   if (can("staffProfiles") && hrPhoneStaffTab()) allTabs.push({ id: "staff", label: "Staff" });
@@ -816,10 +821,7 @@ function refreshTabBar(){
   });
 }
 
-// the mall login has its own page (mall-jct.html, same folder); if that file is not there, this page works as before
-async function toMallPage(){ if (currentUserRole !== "mall_admin") return false; try { if (!(await fetch("mall-jct.html", { method: "HEAD", cache: "no-store" })).ok) return false; } catch (e) { return false; } location.replace("mall-jct.html"); return true; }
 async function buildApp(){
-  if (await toMallPage()) return;
   if (!mallsList.length) await loadMallsList();
   await loadVisibilityConfig();
   await loadPhoneAdminLevel();
@@ -870,11 +872,14 @@ async function buildApp(){
   const invoicePrefixQuery = (collectionName) => fsDb.collection(collectionName)
     .where("invoiceNo", ">=", "RRG-FY").where("invoiceNo", "<", "RRG-FZ"); // narrows to this year's invoices; filtered further client-side by date below
 
+  if (currentUserRole !== "mall_admin") unsubs.push(unitWatch(() => { unitOvApply(liveConfig); render(); }));
   unsubs.push(fsDb.collection("meta").doc("config").onSnapshot(doc => {
-    const config = (doc.data() || {}).value || {}; // stored as {key:"config", value:{...}}, not flat
-    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mallStmtShowGst: !!config.mallStmtShowGst, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, hrPunch: config.hrPunch || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false, phoneHistoryMin: config.phoneHistoryMin || 30, dayCmp: config.dayCmp || null, actLog: config.actLog || null, androidShareMax: config.androidShareMax || 30, tagline: config.tagline || "", businessAddress: config.businessAddress || "", businessPhone: config.businessPhone || "", printerWidthMM: config.printerWidthMM || 80, phonePrintEnabled: config.phonePrintEnabled, phonePrintAuto: config.phonePrintAuto !== false };
+    const config = mallRuleNow((doc.data() || {}).value || {}); // stored as {key:"config", value:{...}}, not flat
+    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mallStmtShowGst: !!config.mallStmtShowGst, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, hrPunch: config.hrPunch || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, cashFix: config.cashFix || null, noShow: config.noShow || null, slipFoot: config.slipFoot || null, loc: config.loc || null, slipStyles: config.slipStyles || null, shortNo: config.shortNo || null, gstShow: config.gstShow || null, dayCheck: config.dayCheck || null, cancelView: config.cancelView || null, cancelCfg: config.cancelCfg || null, mallGstFrom: config.mallGstFrom || "", mallShareGstRate: config.mallShareGstRate == null ? 18 : config.mallShareGstRate, mallPre: config.mallPre || null, mallArrears: config.mallArrears || [], mallMsg: config.mallMsg || null, stmtLines: config.stmtLines || null, gstReturn: config.gstReturn || null, dayInv: config.dayInv || null, rcptGst: config.rcptGst || null, mallRound: config.mallRound || null, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false, phoneHistoryMin: config.phoneHistoryMin || 30, dayCmp: config.dayCmp || null, actLog: config.actLog || null, androidShareMax: config.androidShareMax || 30, tagline: config.tagline || "", businessAddress: config.businessAddress || "", businessPhone: config.businessPhone || "", printerWidthMM: config.printerWidthMM || 80, phonePrintEnabled: config.phonePrintEnabled, phonePrintAuto: config.phonePrintAuto !== false };
+    unitOvApply(liveConfig);
     const nameEl = document.getElementById("userNameLabel");
     if (nameEl) nameEl.textContent = currentStaffName(); // re-check now that the staff directory has loaded
+    try { watchTodayNo(); } catch (e) { /* listeners not set up yet: they start with the right format */ }
     refreshTabBar(); // Book tab can appear/disappear live if mobileBookingEnabled is toggled
     requestRender();
   }));
@@ -885,15 +890,19 @@ async function buildApp(){
   // paymentSplits/invoiceAdjustments aren't dated directly -- keyed by invoiceNo, which embeds
   // the date (e.g. RRG-FY26-09-01-004), so today's slice is found by prefix match instead of a
   // full-collection read.
-  const invPrefix = `RRG-FY${today.slice(2,4)}-${today.slice(5,7)}-${today.slice(8,10)}`;
-  unsubs.push(fsDb.collection("paymentSplits").where("invoiceNo", ">=", invPrefix).where("invoiceNo", "<", invPrefix + "\uf8ff").onSnapshot(snap => {
+  // (23 Dec) re-subscribed if Settings give today's bills another number format
+  let todayNoPrefix = "", todayNoSubs = [];
+  const watchTodayNo = () => { const invPrefix = invNoPrefix(today); if (invPrefix === todayNoPrefix) return; todayNoSubs.forEach(u => u()); const L = []; todayNoPrefix = invPrefix;
+  L.push(fsDb.collection("paymentSplits").where("invoiceNo", ">=", invPrefix).where("invoiceNo", "<", invPrefix + "\uf8ff").onSnapshot(snap => {
     paymentSplitsToday = snap.docs.map(d => d.data());
     requestRender();
   }));
-  unsubs.push(fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", invPrefix).where("invoiceNo", "<", invPrefix + "\uf8ff").onSnapshot(snap => {
+  L.push(fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", invPrefix).where("invoiceNo", "<", invPrefix + "\uf8ff").onSnapshot(snap => {
     adjustmentsToday = snap.docs.map(d => d.data());
     requestRender();
   }));
+    todayNoSubs = L; };
+  watchTodayNo(); unsubs.push(() => todayNoSubs.forEach(u => u()));
 
   // Queue tab (staff, and anyone else who isn't mall_admin) needs the live waiting queue too.
   // Chair busy/free status is derived from sessionsToday above -- no separate listener needed.
@@ -999,6 +1008,7 @@ function render(){
   if (currentTab === "receipts") { Promise.resolve(renderReceiptsTab()).then(() => prReconnect()).then(prMountBar); return; }
   if (currentTab === "mdshare") { Promise.resolve(renderMallShareTab()).then(addHistoryRefreshBar); return; }
   if (currentTab === "cash") { renderCashTab(); return; }
+  if (currentTab === "daycheck") { renderDayCheckTab(); return; }
   if (currentTab === "analytics") { Promise.resolve(renderAnalyticsTab()).then(addHistoryRefreshBar); return; }
   if (currentTab === "settings") { renderSettingsTab(); return; }
   if (currentTab === "attendance") { if (!document.getElementById("hrAttRoot")) renderAttendanceTab(); return; } // live sale updates don't wipe a half-typed mark
@@ -1099,6 +1109,7 @@ function massagerNameFor(unitType){ const e = svcEntry(unitType); return (e.name
 function svcShort(t){ const e = svcEntry(t); return (e.short || "").trim() || ((SVC_DEFAULT[t] || [])[1] || ""); }
 function svcDurFmt(){ const f = liveConfig && liveConfig.svcDurFmt; return f === "min" || f === "minutes" ? f : "m"; }
 function svcDur(label){ const f = svcDurFmt(), m = /^(\d+)\s*m$/.exec(String(label || "")); if (f === "m" || !m) return label; return m[1] + (f === "min" ? " min" : " minutes"); }
+function svcAdjName(label){ return String(label == null ? "" : label).replace(/(Adv\. Foot|Body|Foot) Massager-(\d+m)\b/g, (x, t, d) => svcItemName(t === "Body" ? "Chair" : t === "Foot" ? "Leg" : "Advanced Leg", d)); }
 function svcItemName(type, packageLabel){ return massagerNameFor(type) + (svcDurFmt() === "m" ? "-" : " - ") + svcDur(packageLabel); }
 function svcTypes(){ const s = new Set(Object.keys(SVC_DEFAULT)); Object.values((liveConfig && liveConfig.unitTypes) || {}).forEach(t => t && s.add(t)); Object.keys((liveConfig && liveConfig.serviceNames) || {}).forEach(t => s.add(t)); return [...s]; }
 // "Body Relaxation - 10 min" -> "BR-10 min" (token lines at the bottom of the receipt)
@@ -1154,6 +1165,10 @@ function pdfSafeText(v){
     .replace(/[\u201c\u201d]/g, '"').replace(/\u2026/g, "...")
     .replace(/[^\x00-\x7F]/g, "");
 }
+/* 1 Jan 2027: what the malls see from December, until the shop's own Settings hold these dates. As soon as "mallGstFrom" is saved
+   in a dashboard's Settings (even empty), this block does nothing and Settings decide. Nothing is written to Firebase. */
+const MALL_RULE = { gstTaxFrom: "2026-12-01", mallShareBasis: "base", mallShareBaseFrom: "2026-12-01", mallGstFrom: "2026-12-01", mallShareGstRate: 18, gstShow: { mall: true, phone: true, daily: true }, mallStmtShowGst: true, stmtLines: { mallGst: true, payable: true } };
+function mallRuleNow(c){ return !c || c.mallGstFrom !== undefined ? c : Object.assign({}, c, MALL_RULE); }
 /* ======================= GST DATES + MALL SHARE BASIS -- 5 Dec 2026 =======================
    Nothing stored on a bill changes. Every figure is worked out from Settings when shown, so all of
    this can be switched on/off or re-dated at any time and every screen / statement / phone recalculates.
@@ -1163,9 +1178,9 @@ function pdfSafeText(v){
    - gstRate, gstSac           : 5 and 999723 for physical well-being services
    - mallShareBasis            : "gross" = Mall % of the full collection (as always), "base" = Mall % of the
                                  value excluding our GST, from mallShareBaseFrom ("" = from the GST date)  */
-function gstTaxFrom(c){ if (!c) return ""; if (c.gstTaxFrom) return c.gstTaxFrom; return c.gstEnabled ? (c.gstPrintFrom || "0000-01-01") : ""; }
-function gstPrintOnFor(c, dateStr){ return !!(c && c.gstEnabled) && (!c.gstPrintFrom || dateStr >= c.gstPrintFrom); }
-function gstSnapNow(c){ return { enabled: gstPrintOnFor(c, todayStr()), rate: +c.gstRate || 0, gstin: c.gstin || "", sac: c.gstSac || "" }; }
+function gstTaxFrom(c){ if (!c) return ""; if (c.gstTaxFrom) return c.gstTaxFrom; return c.gstEnabled && !c.slipStyles ? (c.gstPrintFrom || "0000-01-01") : ""; }
+function gstPrintOnFor(c, dateStr){ return slipGst(c, dateStr).enabled; }
+function gstSnapNow(c){ return slipGst(c, todayStr()); }
 // GST inside the recorded total of [from, to] -- only the days on/after the GST date (or startAt, if later).
 // recFn(a, b) = recorded total of a sub-range; used only when the GST date falls inside the range.
 function gstMoney(c, from, to, total, recFn, startAt){
@@ -1185,7 +1200,69 @@ function gstShareCalc(c, from, to, total, recFn){
 // (6 Dec) The Mall's copy of the statement hides our GST lines unless Settings says show them
 function mallStmtView(r, c){ if (!r || (c && c.mallStmtShowGst) || !r.gstRegistered) return r; return Object.assign({}, r, { gstRegistered: false, finalOwnerShare: r.finalTotalRevenue - r.finalMdShare }); }
 // Tax lines at the top of a GST bill
-function gstHeadLines(g){ return (g && g.enabled) ? ["TAX INVOICE"].concat(g.gstin ? ["GSTIN: " + g.gstin] : []) : []; }
+/* ======================= LOCATION CODE, BILL STYLE BY DATE, SHORT DAILY NUMBERS -- 23 Dec 2026 (b) =======================
+   Nothing stored on a bill changes: title, number label, GSTIN and the GST breakup are worked out from Settings by the
+   bill's date every time it is shown, so old bills follow a change too.
+   - loc        : { mall "JCT", letter "A", mallName, locName, address, opened, active } -> code JCT-A
+   - slipStyles : [{ from, title, label, gst }]  the row with the latest "from" on or before the bill's date applies
+   - shortNo    : [{ from, code }]  daily numbers CODE-YYMMDD-NNN from that date ("" = the old format again). The code is kept
+                  per row, so numbers already issued stay readable after the location code changes. */
+function locCfg(c){ const t = /TCS/i.test((c && c.invoicePrefix) || ""); return Object.assign(t ? { mall: "TCS", letter: "A", mallName: "The Chennai Silks", locName: "Chromepet", address: "", opened: "2026-09-29", active: true } : { mall: "JCT", letter: "A", mallName: "Jeyachandran Textiles", locName: "Keelkattalai", address: "", opened: "2026-07-24", active: true }, (c && c.loc) || {}); }
+/* ---- Shop code in the name of every downloaded file (31 Dec). config.fileTag { on, at: "front" | "end" }. Every download goes through a link's "download" name, so one place is enough ---- */
+function fileTag(name){ const c = typeof liveConfig === "undefined" ? null : liveConfig, t = (c && c.fileTag) || {}; if (!c || !name || t.on === false) return name; const k = locCode(c), b = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, ""); if (b(name).includes(b(k))) return name; if (t.at !== "end") return k + "_" + name; const i = name.lastIndexOf("."); return i > 0 ? name.slice(0, i) + "_" + k + name.slice(i) : name + "_" + k; }
+try { const P = HTMLAnchorElement.prototype, D = Object.getOwnPropertyDescriptor(P, "download"); if (D && D.set && !P._fileTag) { P._fileTag = true; Object.defineProperty(P, "download", { configurable: true, enumerable: D.enumerable, get: D.get, set(v){ let n = v; try { n = fileTag(String(v)); } catch (e) {} D.set.call(this, n); } }); } } catch (e) { console.warn("file names:", e.message); }
+function locCode(c){ const l = locCfg(c); return `${l.mall}-${l.letter}`; }
+function slipStyles(c){
+  if (c && Array.isArray(c.slipStyles) && c.slipStyles.length) return c.slipStyles.slice().sort((a, b) => (a.from || "").localeCompare(b.from || ""));
+  const base = { from: "", title: "RECEIPT", label: "Receipt No", gst: false };
+  if (c && c.gstEnabled) { const g = { from: c.gstPrintFrom || "", title: "TAX INVOICE", label: "Inv No", gst: true }; return g.from ? [base, g] : [g]; }
+  return c && c.gstin ? [base, { from: (c.gstTaxFrom || "") > "2026-12-05" ? c.gstTaxFrom : "2026-12-05", title: "RECEIPT", label: "Receipt No", gst: true }] : [base];
+}
+function slipStyleFor(c, date){ const L = slipStyles(c); let r = L[0]; L.forEach(x => { if ((x.from || "") <= date) r = x; }); return r; }
+function slipGst(c, date){ const s = slipStyleFor(c, date); return { enabled: !!s.gst && (+c.gstRate || 0) > 0, rate: +c.gstRate || 0, gstin: c.gstin || "", sac: c.gstSac || "", title: s.title || "", label: s.label || "Receipt No" }; }
+function slipLabel(g){ return (g && g.label) || slipStyleFor(liveConfig, todayStr()).label || "Receipt No"; }
+function dayKeyDate(k){ const m = /^FY(\d{2})-(\d{2})-(\d{2})$/.exec(k || ""); return m ? `20${m[1]}-${m[2]}-${m[3]}` : ""; }
+function shortCodeFor(c, date){ let r = ""; ((c && c.shortNo) || []).slice().sort((a, b) => a.from.localeCompare(b.from)).forEach(x => { if (x.from <= date) r = x.code || ""; }); return r; }
+function billDayPrefix(c, dayKey, old){ const d = dayKeyDate(dayKey), k = d && shortCodeFor(c, d); return k ? `${k}-${d.slice(2).replace(/-/g, "")}-` : `${old || c.invoicePrefix}-${dayKey}-`; }
+const _billNoMemo = new Map();
+function parseBillNo(no){ // both formats -> { base "RRG-FY26-12-23-", dayKey "FY26-12-23", seq 23 }
+  if (!no) return null; let r = _billNoMemo.get(no); if (r !== undefined) return r;
+  let m = /^(.+)-(FY\d{2}-\d{2}-\d{2})-(\d+)$/.exec(no); r = null;
+  if (m) r = { prefix: m[1], base: `${m[1]}-${m[2]}-`, dayKey: m[2], seq: parseInt(m[3], 10) };
+  else if ((m = /^(.+)-(\d{2})(\d{2})(\d{2})-(\d+)$/.exec(no)) && +m[3] >= 1 && +m[3] <= 12 && +m[4] >= 1 && +m[4] <= 31) r = { prefix: m[1], base: `${m[1]}-${m[2]}${m[3]}${m[4]}-`, dayKey: `FY${m[2]}-${m[3]}-${m[4]}`, seq: parseInt(m[5], 10) };
+  _billNoMemo.set(no, r); return r;
+}
+/* GST breakup inside a total, for display only (the Mall share is not affected). gstShow: { dash, mall, phone, daily } */
+function gstShowOn(k){ return !!((liveConfig.gstShow || {})[k]); }
+function gstParts(f){ const r2 = (x) => Math.round(x * 100) / 100, tax = r2(f.gstAmount || 0), c = r2(tax / 2); return { taxable: r2((f.finalTotalRevenue || 0) - tax), cgst: c, sgst: r2(tax - c) }; }
+function gstPartRows(f, k){ if (!gstShowOn(k) || !f.gstRegistered) return ""; const g = gstParts(f), h = f.gstRate / 2;
+  return `<tr><td>Taxable value${f.gstPartial ? " (GST days only are split)" : ""}</td><td>${gstAmt(g.taxable)}</td></tr><tr><td>CGST ${h}%</td><td>${gstAmt(g.cgst)}</td></tr><tr><td>SGST ${h}%</td><td>${gstAmt(g.sgst)}</td></tr>`; }
+function gstPartText(f){ if (!gstShowOn("daily") || !f.gstRegistered) return ""; const g = gstParts(f), h = f.gstRate / 2;
+  return `\nTaxable Value: ${gstAmt(g.taxable)}\nCGST ${h}%: ${gstAmt(g.cgst)}\nSGST ${h}%: ${gstAmt(g.sgst)}`; }
+
+/* ---------------- One push: show every bill number as CODE-YYMMDD-NNN -- 23 Dec 2026 (c) ----------------
+   noShow { on, from }: display only. Same date, same serial; the stored number never changes, so splits, adjustments, refs and
+   links keep working and switching it off brings the old numbers back. Search and look-ups accept both. */
+function dispNo(no){ const n = (liveConfig || {}).noShow; if (!no || !n || !n.on) return no; const p = parseBillNo(no), d = p && dayKeyDate(p.dayKey); return !d || d < (n.from || "") ? no : noFmtText(n.fmt || NO_FMT, locCode(liveConfig), d, p.seq); }
+const NO_FMT = "{CODE}-{YY}{MM}{DD}-{NNN}"; // (26 Dec) the short bill number's format is a setting: noShow.fmt
+function noFmtText(f, code, d, seq){ return f.replace("{CODE}", code).replace("{YY}", d.slice(2, 4)).replace("{MM}", d.slice(5, 7)).replace("{DD}", d.slice(8, 10)).replace(/\{(N+)\}/, (m, n) => String(seq).padStart(n.length, "0")); }
+function noMatches(no, q){ return no.toLowerCase().includes(q) || String(dispNo(no)).toLowerCase().includes(q); }
+function realNo(t, list){ const q = String(t || "").trim().toLowerCase(); return list.find(n => n && n.toLowerCase() === q) || list.find(n => n && String(dispNo(n)).toLowerCase() === q) || String(t || "").trim(); }
+/* Last lines of a bill that shows GST: slipFoot { mode "comp" | "sign" | "both" | "none", comp, sign } */
+/* ---------------- DAILY CONSOLIDATED INVOICE for small bills -- 28 Dec 2026 (demo first; OFF until switched on) ----------------
+   dayInv { on, from, to, below, title, fmt, desc, note, slipTitle, slipLabel, slipNote, slipGst, own: [bill numbers that keep their own tax invoice] }
+   Worked out from the bills every time; nothing is stored on a bill, so switching it off or changing a date or limit also corrects past days. */
+function dayInvCfg(c){ return Object.assign({ on: false, from: "", to: "", below: 200, title: "CONSOLIDATED TAX INVOICE", fmt: "{CODE}-D{YY}{MM}{DD}", desc: "", note: "One tax invoice for the day for bills below Rs.{LIMIT} given to unregistered customers who did not ask for a tax invoice (Rule 46, CGST Rules).", slipTitle: "RECEIPT", slipLabel: "Receipt No", slipNote: "Included in the day's tax invoice {NO}", slipGst: true, own: [] }, (c && c.dayInv) || {}); }
+function dayInvNo(c, date){ return dayInvCfg(c).fmt.replace("{CODE}", locCode(c)).replace("{YY}", date.slice(2, 4)).replace("{MM}", date.slice(5, 7)).replace("{DD}", date.slice(8, 10)); }
+function dayInvSmall(c, k, date, no, amt){ return !!k.on && amt < +k.below && date >= (k.from || "") && (!k.to || date <= k.to) && !(k.own || []).includes(no) && slipGst(c, date).enabled; }
+function dayInvSale(s, c){ const k = dayInvCfg(c), d = (s && s.date) || todayStr(), g = s && s.gst; if (!g || !k.on || !(Math.max(+s.total || 0, +s.diBase || 0) > 0) || !dayInvSmall(c, k, d, s.invoiceNo, Math.max(+s.total || 0, +s.diBase || 0))) return s;
+  return Object.assign({}, s, { gst: Object.assign({}, g, { title: k.slipTitle, label: k.slipLabel || "Receipt No", enabled: g.enabled && k.slipGst !== false, dayNote: String(k.slipNote || "").replace("{NO}", dayInvNo(c, d)) }) }); }
+function slipFootCfg(c){ return Object.assign({ mode: "comp", comp: "Computer generated bill, no signature required", sign: "Authorised signatory" }, (c && c.slipFoot) || {}); }
+function slipFootLines(g, width){ if (g && g.dayNote) { const W0 = width || 999, L0 = []; let l0 = ""; g.dayNote.split(/\s+/).forEach(x => { if (l0 && (l0 + " " + x).length > W0) { L0.push(l0); l0 = x; } else l0 = l0 ? l0 + " " + x : x; }); L0.push(l0); return L0.concat(slipFootLines(Object.assign({}, g, { dayNote: "" }), width)); } if (!g || !g.enabled) return []; const f = slipFootCfg(liveConfig), L = [], w = width || 999; if (f.pos) L.push("Place of supply: " + (((liveConfig.gstReturn || {}).pos) || "33-Tamil Nadu")); if (f.rcm !== false) L.push("Reverse charge: No");
+  const wrap = (t) => { let line = ""; String(t || "").split(/\s+/).forEach(x => { if (line && (line + " " + x).length > w) { L.push(line); line = x; } else line = line ? line + " " + x : x; }); if (line) L.push(line); };
+  if (f.mode === "sign" || f.mode === "both") { wrap("For " + (liveConfig.businessName || "")); L.push(" ", " "); wrap(f.sign); }
+  if (f.mode === "comp" || f.mode === "both") wrap(f.comp); return L; }
+function gstHeadLines(g){ return !g ? [] : (g.title ? [g.title] : []).concat(g.enabled && g.gstin ? ["GSTIN: " + g.gstin] : []); }
 // tax lines on a bill show paise (Rs.123.81), the rest of the bill stays in whole rupees
 function gstAmt(n, plain){ return (plain ? "Rs." : "\u20B9") + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function gstSacLabel(g){ return (g && g.enabled && g.sac) ? "SAC " + g.sac : ""; }
@@ -1204,7 +1281,15 @@ let receiptsLoadedRange = null; // {from, to} of what's currently loaded, so we 
 let receiptsFilterFrom = null, receiptsFilterTo = null, receiptsSearchInvoice = "";
 let receiptsFilterYear = "", receiptsFilterMonth = "", receiptsFilterPaymentType = "";
 
-function invNoPrefix(dateStr){ return `RRG-FY${dateStr.slice(2,4)}-${dateStr.slice(5,7)}-${dateStr.slice(8,10)}`; }
+function invNoPrefix(dateStr){ return billDayPrefix(liveConfig, `FY${dateStr.slice(2,4)}-${dateStr.slice(5,7)}-${dateStr.slice(8,10)}`, "RRG").slice(0, -1); }
+// records keyed by bill number for a date range: one query per number format used in it (old format, short codes)
+/* 31 Dec: Firebase may answer from this browser's copy when the connection drops for a moment, and that copy has only today's bills. Such an answer is asked again from the server; if that fails too, the page says so and no file can be made */
+async function rcGet(q){ let s = await q.get(PH_SERVER); if (!s.metadata || !s.metadata.fromCache) return s; for (let i = 0; i < 3; i++) { try { return await q.get({ source: "server" }); } catch (e) { await new Promise(r => setTimeout(r, 1500)); } } throw new Error("the internet connection is weak, so the full list couldn't be read. Please choose the month again."); }
+async function byBillNo(coll, from, to){
+  const cuts = (liveConfig.shortNo || []).map(x => x.from).filter(d => d > from && d <= to).sort(), starts = [from].concat(cuts), day = (d, n) => todayStrFromDate(new Date(new Date(d + "T12:00:00").getTime() + n * 86400000));
+  const snaps = await Promise.all(starts.map((a, i) => rcGet(fsDb.collection(coll).where("invoiceNo", ">=", invNoPrefix(a)).where("invoiceNo", "<", invNoPrefix(i < starts.length - 1 ? day(starts[i + 1], -1) : to) + "\uf8ff"))));
+  return { docs: [].concat(...snaps.map(s => s.docs)), metadata: { fromCache: snaps.some(s => s.metadata && s.metadata.fromCache) } };
+}
 
 // Invoice numbers embed the date (RRG-FYyy-mm-dd-seq) and sort lexicographically WITHIN a
 // calendar year -- this range fetch is reliable for any range inside one calendar year (the
@@ -1214,19 +1299,16 @@ function invNoPrefix(dateStr){ return `RRG-FY${dateStr.slice(2,4)}-${dateStr.sli
 let receiptsBusy = 0, receiptsWant = null;
 const receiptsReady = () => !receiptsBusy && (!receiptsWant || (receiptsLoadedRange && receiptsLoadedRange.from === receiptsWant.from && receiptsLoadedRange.to === receiptsWant.to));
 async function loadReceiptsRange(from, to){ receiptsBusy++; try { return await loadReceiptsRange0(from, to); } finally { receiptsBusy--; } }
-/* 31 Dec: Firebase may answer from this browser's copy when the connection drops for a moment, and that copy has only today's bills. Such an answer is asked again from the server; if that fails too, the page says so and no file can be made */
-async function rcGet(q){ let s = await q.get(PH_SERVER); if (!s.metadata || !s.metadata.fromCache) return s; for (let i = 0; i < 3; i++) { try { return await q.get({ source: "server" }); } catch (e) { await new Promise(r => setTimeout(r, 1500)); } } throw new Error("the internet connection is weak, so the full list couldn't be read. Please choose the month again."); }
 let _rrSeq = 0;
 async function loadReceiptsRange0(from, to){
-  const seq = ++_rrSeq;
-  const fromPrefix = invNoPrefix(from), toPrefix = invNoPrefix(to);
+  const seq = ++_rrSeq; // a slower, older load must not replace the newer one
   const [sessSnap, splitSnap, adjSnap, refSnap] = await Promise.all([
     rcGet(fsDb.collection("sessions").where("date", ">=", from).where("date", "<=", to)),
-    rcGet(fsDb.collection("paymentSplits").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff")),
-    rcGet(fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff")),
-    rcGet(fsDb.collection("txnRefs").where("invoiceNo", ">=", fromPrefix).where("invoiceNo", "<", toPrefix + "\uf8ff"))
+    byBillNo("paymentSplits", from, to),
+    byBillNo("invoiceAdjustments", from, to),
+    byBillNo("txnRefs", from, to)
   ]);
-  if (seq !== _rrSeq) return; // a slower, older load must not replace the newer one
+  if (seq !== _rrSeq) return;
   receiptsSessions = sessSnap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
   receiptsSplits = splitSnap.docs.map(d => d.data());
   receiptsAdjustments = adjSnap.docs.map(d => d.data());
@@ -1269,10 +1351,10 @@ function invoiceToSaleObject(inv){
   });
   const baseTotal = inv.sessions.reduce((a,s) => a + effectiveRevenue(s), 0);
   const adj = receiptAdjustmentFor(inv.invoiceNo);
-  if (adj) items.push({ name: adj.label, rate: adj.amount, qty: 1, subtotal: adj.amount });
+  if (adj) items.push({ name: svcAdjName(adj.label), rate: adj.amount, qty: 1, subtotal: adj.amount });
   const total = baseTotal + (adj ? adj.amount : 0);
   const split = inv.method === "Split" ? receiptSplitFor(inv.invoiceNo) : null;
-  return { invoiceNo: inv.invoiceNo, date: inv.date, time: inv.time, startTs: inv.startTs, staff: inv.staff, method: inv.method, methodDisplay: split ? splitMethodLabel(split) : inv.method, gst: inv.gst, items, total, customerName: inv.customerName || null };
+  return { invoiceNo: inv.invoiceNo, date: inv.date, time: inv.time, startTs: inv.startTs, staff: inv.staff, method: inv.method, methodDisplay: split ? splitMethodLabel(split) : inv.method, gst: slipGst(liveConfig, inv.date), items, total, diBase: inv.sessions.reduce((a, x) => a + (+x.amount || 0), 0), customerName: inv.customerName || null };
 }
 function currentFilteredInvoices(){
   return invoicesFromSessions().filter(inv => {
@@ -1284,7 +1366,7 @@ function currentFilteredInvoices(){
     }
     if (receiptsSearchInvoice) {
       const q = receiptsSearchInvoice.toLowerCase();
-      const matchesInvoice = inv.invoiceNo.toLowerCase().includes(q);
+      const matchesInvoice = noMatches(inv.invoiceNo, q);
       const matchesCustomer = inv.customerName && inv.customerName.toLowerCase().includes(q);
       const matchesTxnRef = receiptTxnRefFor(inv.invoiceNo).toLowerCase().includes(q);
       if (!matchesInvoice && !matchesCustomer && !matchesTxnRef) return false;
@@ -1322,6 +1404,7 @@ function prTwo(l, r, cols){ l = String(l); r = String(r); return prLine(l + " ".
 function prMoney(n){ return "Rs." + Math.round(n || 0).toLocaleString("en-IN"); }
 // The laptop's buildReceiptEscpos(), with CONFIG -> liveConfig
 function prReceiptBytes(sale){
+  sale = dayInvSale(sale, liveConfig);
   const cols = prCols(), C = liveConfig;
   const b = [PR_ESC, 0x40, PR_ESC, 0x61, 1, PR_ESC, 0x45, 1, ...prLine(C.businessName || ""), PR_ESC, 0x45, 0];
   if (C.tagline) b.push(...prLine(C.tagline));
@@ -1329,7 +1412,7 @@ function prReceiptBytes(sale){
   if (C.businessPhone) b.push(...prLine("Ph: " + C.businessPhone));
   gstHeadLines(sale.gst).forEach(t => b.push(...prLine(t)));
   b.push(PR_ESC, 0x61, 0, ...prLine("-".repeat(cols)));
-  b.push(...prTwo("Inv No", sale.invoiceNo || "-", cols));
+  b.push(...prTwo(slipLabel(sale.gst), dispNo(sale.invoiceNo) || "-", cols));
   b.push(...prTwo("Date", dmy(new Date(sale.startTs)) + " " + sale.time, cols));
   if (rcptShow("Staff")) b.push(...prTwo("Staff", sale.staff || "", cols));
   if (rcptShow("Customer")) b.push(...prTwo("Customer", sale.customerName || "", cols));
@@ -1348,6 +1431,7 @@ function prReceiptBytes(sale){
   b.push(...prTwo("Payment", sale.methodDisplay || sale.method || "", cols));
   b.push(...prLine("-".repeat(cols)), PR_ESC, 0x61, 1);
   if (rcptGstNote(sale.gst)) b.push(...prLine(rcptGstNote(sale.gst)));
+  slipFootLines(sale.gst, cols).forEach(t => b.push(...prLine(t)));
   b.push(...prLine(rcptThanks()));
   b.push(0x0A, 0x0A, 0x0A, 0x0A, PR_GS, 0x56, 0x42, 0x00); // feed + cut (as printtest.html)
   return b;
@@ -1392,6 +1476,7 @@ function prMountBar(){
 }
 
 function printReceiptSimple(sale){
+  sale = dayInvSale(sale, liveConfig);
   const w = window.open("", "_blank", "width=480,height=700");
   if (!w) { alert("Please allow pop-ups to print."); return; }
   const gst = sale.gst || { enabled:false, rate:18, gstin:"" };
@@ -1400,14 +1485,14 @@ function printReceiptSimple(sale){
     <tr><td>CGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.cgst)}</td></tr>
     <tr><td>SGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.sgst)}</td></tr>
     ${gst.sac ? `<tr><td>SAC</td><td style="text-align:right;">${escapeHtml(gst.sac)}</td></tr>` : ""}`; })() : "";
-  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(sale.invoiceNo||"Receipt")}</title>
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(dispNo(sale.invoiceNo)||"Receipt")}</title>
     <style>body{font-family:monospace;padding:16px;color:#000;} table{width:100%;border-collapse:collapse;font-size:13px;} td{padding:3px 0;} .line{border-top:1px dashed #000;margin:6px 0;} .total{font-weight:700;font-size:15px;} .center{text-align:center;}</style>
     </head><body>
     <div class="center" style="font-weight:700;font-size:16px;">${escapeHtml(liveConfig.businessName || "RRG Lounge")}</div>
     ${gstHeadLines(gst).map(t => `<div class="center">${escapeHtml(t)}</div>`).join("")}
     <div class="line"></div>
     <table>
-      <tr><td>Invoice No</td><td style="text-align:right;">${escapeHtml(sale.invoiceNo||"-")}</td></tr>
+      <tr><td>${escapeHtml(slipLabel(gst))}</td><td style="text-align:right;">${escapeHtml(dispNo(sale.invoiceNo)||"-")}</td></tr>
       <tr><td>Date</td><td style="text-align:right;">${dmy(new Date(sale.startTs))} ${sale.time}</td></tr>
       ${rcptShow("Staff") ? `<tr><td>Staff</td><td style="text-align:right;">${escapeHtml(sale.staff||"")}</td></tr>` : ""}
       ${sale.customerName && rcptShow("Customer") ? `<tr><td>Customer</td><td style="text-align:right;">${escapeHtml(sale.customerName)}</td></tr>` : ""}
@@ -1421,6 +1506,7 @@ function printReceiptSimple(sale){
     </table>
     <div class="line"></div>
     ${rcptGstNote(gst) ? `<div class="center">${escapeHtml(rcptGstNote(gst))}</div>` : ""}
+    ${slipFootLines(gst).map(t => `<div class="center">${t === " " ? "&nbsp;" : escapeHtml(t)}</div>`).join("")}
     <div class="center">${escapeHtml(rcptThanks())}</div>
     </body></html>`);
   w.document.close();
@@ -1428,6 +1514,7 @@ function printReceiptSimple(sale){
 }
 
 function exportReceiptPDFSimple(sale){
+  sale = dayInvSale(sale, liveConfig);
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ compress: true, unit: "mm", format: "a5" });
   const rightX = 138; let y = 14;
@@ -1436,7 +1523,7 @@ function exportReceiptPDFSimple(sale){
   { const hl = gstHeadLines(sale.gst); if (hl.length) { doc.setFont("courier","normal"); doc.setFontSize(10); hl.forEach(t => { doc.text(pdfSafeText(t), 74, y - 2, { align: "center" }); y += 5; }); } }
   doc.setLineWidth(0.2); doc.line(10, y, rightX, y); y += 6;
   doc.setFont("courier","normal"); doc.setFontSize(10);
-  [["Invoice No", sale.invoiceNo||"-"], ["Date", dmy(new Date(sale.startTs)) + " " + sale.time], ["Staff", sale.staff||""], ["Customer", sale.customerName||""]].filter(r => rcptShow(r[0])).forEach(r => {
+  [[slipLabel(sale.gst), dispNo(sale.invoiceNo)||"-"], ["Date", dmy(new Date(sale.startTs)) + " " + sale.time], ["Staff", sale.staff||""], ["Customer", sale.customerName||""]].filter(r => rcptShow(r[0])).forEach(r => {
     doc.text(r[0], 10, y); doc.text(pdfSafeText(String(r[1])), rightX, y, { align: "right" }); y += 6;
   });
   doc.line(10, y, rightX, y); y += 6;
@@ -1453,12 +1540,13 @@ function exportReceiptPDFSimple(sale){
   doc.setFont("courier","bold"); doc.setFontSize(12);
   doc.text("TOTAL", 10, y); doc.text(fmtMoneyPDF(sale.total), rightX, y, { align: "right" }); y += 7;
   doc.setFont("courier","normal"); doc.setFontSize(10);
-  doc.text("Payment", 10, y); doc.text(pdfSafeText(sale.methodDisplay || sale.method), rightX, y, { align: "right" });
-  doc.save(`${(sale.invoiceNo || "Receipt").replace(/[^\w-]/g,"_")}.pdf`);
+  doc.text("Payment", 10, y); doc.text(pdfSafeText(sale.methodDisplay || sale.method), rightX, y, { align: "right" }); y += 10;
+  slipFootLines(sale.gst, 56).forEach(t => { doc.text(pdfSafeText(t), 74, y, { align: "center" }); y += 5; });
+  doc.save(`${(dispNo(sale.invoiceNo) || "Receipt").replace(/[^\w-]/g,"_")}.pdf`);
 }
 
 function exportReceiptsExcel(){
-  if (!receiptsReady()) { alert("The full list is not loaded yet. Please wait until the bills are shown, or choose the month again."); return; }
+  if (!receiptsReady()) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts match the current filter."); return; }
   const rows = invoices.map(inv => {
@@ -1467,19 +1555,19 @@ function exportReceiptsExcel(){
     const total = baseTotal + (adj ? adj.amount : 0);
     const split = inv.method === "Split" ? receiptSplitFor(inv.invoiceNo) : null;
     return {
-      Invoice: inv.invoiceNo, Date: inv.date, Time: inv.time,
+      [slipLabel()]: dispNo(inv.invoiceNo), Date: inv.date, Time: inv.time,
       Customer: inv.customerName || "", "Txn Ref": receiptTxnRefFor(inv.invoiceNo) || "",
-      Items: inv.sessions.map(sessionItemLabel).join(", "), Total: total,
+      Items: inv.sessions.map(sessionItemLabel).join(", "), ...(rcptGstOn(liveConfig) ? (g => ({ "Base value": g.base, GST: g.gst == null ? RC_NO : g.gst }))(rcptGstOf(liveConfig, inv.date, total)) : {}), Total: total,
       Payment: split ? splitMethodLabel(split) : inv.method, Staff: inv.staff
     };
   });
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Receipts");
-  XLSX.writeFile(wb, `JCT-A_Receipts_${receiptsFilterLabel()}.xlsx`);
+  XLSX.writeFile(wb, `Receipts_${receiptsFilterLabel()}.xlsx`);
 }
 function exportReceiptsPDFBulk(){
-  if (!receiptsReady()) { alert("The full list is not loaded yet. Please wait until the bills are shown, or choose the month again."); return; }
+  if (!receiptsReady()) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts match the current filter."); return; }
   const { jsPDF } = window.jspdf;
@@ -1490,18 +1578,18 @@ function exportReceiptsPDFBulk(){
   doc.text(`Generated: ${dmy()} ${timeStr()}`, 14, 24);
   doc.autoTable({
     startY: 30,
-    head: [["Invoice", "Date", "Time", "Customer", "Txn Ref", "Items", "Total", "Payment", "Staff"]],
+    head: [[slipLabel(), "Date", "Time", "Customer", "Txn Ref", "Items"].concat(rcptGstOn(liveConfig) ? ["Base value", "GST"] : [], ["Total", "Payment", "Staff"])],
     body: invoices.map(inv => {
       const baseTotal = inv.sessions.reduce((a,s) => a + effectiveRevenue(s), 0);
       const adj = receiptAdjustmentFor(inv.invoiceNo);
       const total = baseTotal + (adj ? adj.amount : 0);
       const split = inv.method === "Split" ? receiptSplitFor(inv.invoiceNo) : null;
-      return [pdfSafeText(inv.invoiceNo), inv.date, inv.time, pdfSafeText(inv.customerName||"-"), pdfSafeText(receiptTxnRefFor(inv.invoiceNo)||"-"), pdfSafeText(inv.sessions.map(sessionItemLabel).join(", ")), fmtMoneyPDF(total), pdfSafeText(split ? splitMethodLabel(split) : inv.method), pdfSafeText(inv.staff)];
+      return [pdfSafeText(dispNo(inv.invoiceNo)), inv.date, inv.time, pdfSafeText(inv.customerName||"-"), pdfSafeText(receiptTxnRefFor(inv.invoiceNo)||"-"), pdfSafeText(inv.sessions.map(sessionItemLabel).join(", ")), ...(rcptGstOn(liveConfig) ? (g => ["Rs." + mallM(g.base).slice(1), g.gst == null ? RC_NO : "Rs." + mallM(g.gst).slice(1)])(rcptGstOf(liveConfig, inv.date, total)) : []), fmtMoneyPDF(total), pdfSafeText(split ? splitMethodLabel(split) : inv.method), pdfSafeText(inv.staff)];
     }),
     styles: { fontSize: 8 },
     headStyles: { fillColor: [30,30,30], textColor: [230,190,80] }
   });
-  doc.save(`JCT-A_Receipts_${receiptsFilterLabel()}.pdf`);
+  doc.save(`Receipts_${receiptsFilterLabel()}.pdf`);
 }
 
 async function renderReceiptsTab(){
@@ -1555,7 +1643,7 @@ async function renderReceiptsTab(){
 }
 
 async function refetchAndRenderReceipts(){
-  if (receiptsFilterMonth !== "" && receiptsFilterYear === "") { const t = todayStr(), m = parseInt(receiptsFilterMonth, 10) + 1; receiptsFilterYear = String(+t.slice(0, 4) - (m > +t.slice(5, 7) ? 1 : 0)); const y = document.getElementById("rYear"); if (y) y.value = receiptsFilterYear; } // a month alone asked for every bill since the start
+  if (receiptsFilterMonth !== "" && receiptsFilterYear === "") { const t = todayStr(), m = parseInt(receiptsFilterMonth, 10) + 1; receiptsFilterYear = String(+t.slice(0, 4) - (m > +t.slice(5, 7) ? 1 : 0)); const y = document.getElementById("rYear"); if (y) y.value = receiptsFilterYear; }
   // Year/Month filter searches across that whole span; a plain From/To searches just that range.
   const from = (receiptsFilterYear || receiptsFilterMonth)
     ? `${receiptsFilterYear || "2020"}-${receiptsFilterMonth !== "" ? String(parseInt(receiptsFilterMonth,10)+1).padStart(2,"0") : "01"}-01`
@@ -1563,41 +1651,42 @@ async function refetchAndRenderReceipts(){
   const to = (receiptsFilterYear || receiptsFilterMonth)
     ? `${receiptsFilterYear || "2035"}-${receiptsFilterMonth !== "" ? String(parseInt(receiptsFilterMonth,10)+1).padStart(2,"0") : "12"}-31`
     : receiptsFilterTo;
-  receiptsWant = { from, to }; const mine = receiptsWant;
+  receiptsWant = { from, to };
   const tableEl = document.getElementById("rTable");
   if (tableEl) tableEl.innerHTML = `<tbody><tr><td>Loading\u2026</td></tr></tbody>`;
   try {
     await loadReceiptsRange(from, to);
   } catch (e) {
-    if (receiptsWant !== mine) return;
     if (tableEl) tableEl.innerHTML = `<tbody><tr><td>Couldn't load receipts: ${escapeHtml(e.message)}</td></tr></tbody>`;
     return;
   }
-  if (receiptsWant !== mine) return;
   renderReceiptsTable();
 }
 
 function renderReceiptsTable(){
   const tableEl = document.getElementById("rTable");
   if (!tableEl) return;
-  const invoices = currentFilteredInvoices();
+  const allInv = currentFilteredInvoices(), gone = cxHide(liveConfig) && !window.__rcShowGone && !receiptsSearchInvoice ? allInv.filter(cxGone) : [], invoices = gone.length ? allInv.filter(i => !gone.includes(i)) : allInv, was = cxWas([].concat(...allInv.map(i => i.sessions)));
+  let gl = document.getElementById("rcGone"); if (!gl) { gl = document.createElement("p"); gl.id = "rcGone"; gl.className = "panel-help"; tableEl.parentNode.parentNode.insertBefore(gl, tableEl.parentNode); }
+  const part = cxHide(liveConfig) && !window.__rcShowGone && !receiptsSearchInvoice ? invoices.filter(i => i.sessions.some(s => s.status === "cancelled" && s.refunded && !s.gapFiller)).length : 0, anyGone = gone.length || part || (window.__rcShowGone && cxHide(liveConfig)); gl.style.display = anyGone ? "" : "none"; gl.innerHTML = anyGone ? `${gone.length ? `${gone.length} cancelled ${gone.length === 1 ? "bill is" : "bills are"} not listed.` : part ? "" : "Cancelled bills are listed."}${part ? ` ${part} ${part === 1 ? "bill has" : "bills have"} a cancelled item that is not shown.` : ""} <button class="btn btn-small btn-outline" id="rcGoneBtn">${gone.length || part ? "Show" : "Hide"}</button>` : ""; if (anyGone) document.getElementById("rcGoneBtn").addEventListener("click", () => { window.__rcShowGone = !window.__rcShowGone; renderReceiptsTable(); });
   if (!invoices.length) { tableEl.innerHTML = `<tbody><tr><td>No receipts found for this filter.</td></tr></tbody>`; return; }
 
+  const rcG = rcptGstOn(liveConfig) && (currentUserRole !== "mall_admin" || gstShowOn("mall"));
   tableEl.innerHTML = `
-    <thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Txn Ref</th><th>Items</th><th>Total</th><th>Payment</th><th>Staff</th><th></th></tr></thead>
+    <thead><tr><th>${escapeHtml(slipLabel())}</th><th>Date</th><th>Customer</th><th>Txn Ref</th><th>Items</th>${rcG ? "<th>Base value</th><th>GST</th>" : ""}<th>Total</th><th>Payment</th><th>Staff</th><th></th></tr></thead>
     <tbody>${invoices.map(inv => {
       const baseTotal = inv.sessions.reduce((a,s) => a + effectiveRevenue(s), 0);
       const adj = receiptAdjustmentFor(inv.invoiceNo);
       const total = baseTotal + (adj ? adj.amount : 0);
       const split = inv.method === "Split" ? receiptSplitFor(inv.invoiceNo) : null;
-      const totalCell = adj ? `${fmtMoney(total)}<div style="font-size:0.8rem;color:var(--pine-2);opacity:0.7;">(${fmtMoney(baseTotal)} ${adj.amount>=0?"+":"-"} ${fmtMoney(Math.abs(adj.amount))} ${escapeHtml(adj.label)})</div>` : fmtMoney(total);
+      const totalCell = adj ? `${fmtMoney(total)}<div style="font-size:0.8rem;color:var(--pine-2);opacity:0.7;">(${fmtMoney(baseTotal)} ${adj.amount>=0?"+":"-"} ${fmtMoney(Math.abs(adj.amount))} ${escapeHtml(svcAdjName(adj.label))})</div>` : fmtMoney(total);
       return `<tr>
-        <td>${escapeHtml(inv.invoiceNo)}</td>
+        <td>${escapeHtml(dispNo(inv.invoiceNo))}</td>
         <td>${inv.date}<br>${inv.time}</td>
         <td>${inv.customerName ? escapeHtml(inv.customerName) : "-"}</td>
         <td>${receiptTxnRefFor(inv.invoiceNo) ? escapeHtml(receiptTxnRefFor(inv.invoiceNo)) : "-"}</td>
-        <td>${escapeHtml(inv.sessions.map(sessionItemLabel).join(", "))}</td>
-        <td>${totalCell}</td>
+        <td>${(x => escapeHtml(x.text) + (x.note ? `<div style="font-size:0.8rem; opacity:0.75;">${escapeHtml(x.note)}</div>` : ""))(cxItems(liveConfig, inv, sessionItemLabel, window.__rcShowGone || receiptsSearchInvoice))}${cxWasText(was, inv.invoiceNo) ? `<div style="font-size:0.8rem; opacity:0.75;">${escapeHtml(cxWasText(was, inv.invoiceNo))}</div>` : ""}</td>
+        ${rcG ? (g => `<td>${mallM(g.base)}</td><td>${rcGst(g)}</td>`)(rcptGstOf(liveConfig, inv.date, total)) : ""}<td>${totalCell}</td>
         <td>${escapeHtml(split ? splitMethodLabel(split) : inv.method)}</td>
         <td>${escapeHtml(inv.staff)}</td>
         <td class="receipt-actions">
@@ -1820,14 +1909,14 @@ function settledAmountForRange(from, to){
     const oFrom = r.periodFrom > from ? r.periodFrom : from;
     const oTo = r.periodTo < to ? r.periodTo : to;
     if (oFrom > oTo) continue;
-    const fullOwedForSettlement = mallShareForRange(r.periodFrom, r.periodTo);
+    const fullOwedForSettlement = mallDueForRange(r.periodFrom, r.periodTo); // share + the Mall's GST
     const ratio = fullOwedForSettlement > 0 ? Math.min(1, (r.mdShareAmount || 0) / fullOwedForSettlement) : 0;
-    total += mallShareForRange(oFrom, oTo) * ratio;
+    total += mallDueForRange(oFrom, oTo) * ratio;
   }
-  return total;
+  return total + mallArrPaid(from, to);
 }
 function unsettledAmountForRange(from, to){
-  const raw = mallShareForRange(from, to) - settledAmountForRange(from, to);
+  const raw = mallDueForRange(from, to) - settledAmountForRange(from, to);
   const rounded = Math.round(raw * 100) / 100;
   return rounded > 1 ? rounded : 0;
 }
@@ -1933,9 +2022,7 @@ function exportRevenueShareStatementPDF(rec){
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 6,
     body: [
-      [fin.gstRegistered ? "Total Revenue (incl. GST)" : "Total Revenue", fmtMoneyPDF(fin.finalTotalRevenue)],
-      ...(fin.gstRegistered ? [[`GST (${fin.gstRate}%)`, fmtMoneyPDF(fin.gstAmount)], ["Base Revenue (excl. GST)", fmtMoneyPDF(fin.baseRevenue)]] : []),
-      [`Mall Share (${rec.mdSharePercent}%${fin.shareOnBase ? " of base" : ""})`, fmtMoneyPDF(fin.finalMdShare)]
+      ...stmtPick(liveConfig, rec.periodFrom, rec.periodTo, mallLines(fin, rec.mdSharePercent, mallGstIn(liveConfig, rec.periodFrom, rec.periodTo, fin.finalMdShare, mallShareForRange))).map(([a, v]) => [a, "Rs." + mallM(v).slice(1)])
     ],
     styles: { fontSize: 11, fontStyle: "bold" }, theme: "plain"
   });
@@ -1959,9 +2046,7 @@ function exportRevenueShareStatementExcel(rec){
   XLSX.utils.sheet_add_json(ws, ["UPI","Cash","Card","Pending"].map(m => ({ "Payment Method": m, Amount: rec.payAgg[m]||0 })), { origin: -1 });
   XLSX.utils.sheet_add_aoa(ws, [
     [],
-    [fin.gstRegistered ? "Total Revenue (incl. GST)" : "Total Revenue", fin.finalTotalRevenue],
-    ...(fin.gstRegistered ? [[`GST (${fin.gstRate}%)`, fin.gstAmount], ["Base Revenue (excl. GST)", fin.baseRevenue]] : []),
-    [`Mall Share (${rec.mdSharePercent}%)`, fin.finalMdShare]
+    ...stmtPick(liveConfig, rec.periodFrom, rec.periodTo, mallLines(fin, rec.mdSharePercent, mallGstIn(liveConfig, rec.periodFrom, rec.periodTo, fin.finalMdShare, mallShareForRange))).map(([a, v]) => [a, mallR2(v)])
   ], { origin: -1 });
   XLSX.utils.book_append_sheet(wb, ws, "Revenue Share");
   XLSX.writeFile(wb, `Revenue_Share_Statement_${rec.periodFrom}_to_${rec.periodTo}.xlsx`);
@@ -2055,9 +2140,9 @@ function admComputeMdSummary(from, to){
     if (!adj) return;
     seenAdjInvoices.add(s.invoiceNo);
     totalRevenue += adj.amount;
-    if (!pkgAgg[adj.label]) { pkgAgg[adj.label] = { count: 0, revenue: 0 }; pkgOrder.push(adj.label); }
-    pkgAgg[adj.label].count++;
-    pkgAgg[adj.label].revenue += adj.amount;
+    const aL = svcAdjName(adj.label); if (!pkgAgg[aL]) { pkgAgg[aL] = { count: 0, revenue: 0 }; pkgOrder.push(aL); }
+    pkgAgg[aL].count++;
+    pkgAgg[aL].revenue += adj.amount;
     payAgg[adj.method] = (payAgg[adj.method] || 0) + adj.amount;
   });
   const mdSharePercent = liveConfig.mdSharePercent;
@@ -2146,6 +2231,7 @@ function admFyBoundsFor(dateStr){
   return { fyStartYear: y, from: `${y}-04-01`, to: `${y+1}-03-31`, label: `FY${y}-${String(y+1).slice(-2)}` };
 }
 // Dashboard's buildCumulativeRollupRows (page 2). Total Revenue per row = the recorded total, as there.
+function rollX(a, b, rev, share){ const g = gstShareCalc(liveConfig, a, b, rev, msRecordedRange), q = mallGstIn(liveConfig, a, b, share, mallShareForRange), m = q.total; return { gst: g.gstAmount, base: rev - g.gstAmount, mallGst: m, due: share + m + q.round }; }
 function admBuildCumulativeRollupRows(){
   const dates = msDateBounds();
   if (!dates.length) return [];
@@ -2157,8 +2243,8 @@ function admBuildCumulativeRollupRows(){
     const totalRevenue = revenueOf(from, to);
     const mallShare = mallShareForRange(from, to);
     if (totalRevenue === 0 && mallShare === 0) continue;
-    const settled = settledAmountForRange(from, to);
-    rows.push({ label: `FY${y}-${String(y+1).slice(-2)}`, isYearRow: true, totalRevenue, mallShare, settled, balance: mallShare - settled, sortKey: to });
+    const settled = settledAmountForRange(from, to), X = rollX(from, to, totalRevenue, mallShare);
+    rows.push({ ...X, label: `FY${y}-${String(y+1).slice(-2)}`, isYearRow: true, totalRevenue, mallShare, settled, balance: Math.abs(X.due - settled) <= 1 ? 0 : X.due - settled, sortKey: to });
   }
   const latestDate = dates[dates.length - 1];
   const latest = new Date(latestDate > todayStr() ? todayStr() : latestDate);
@@ -2170,8 +2256,8 @@ function admBuildCumulativeRollupRows(){
     const totalRevenue = revenueOf(mFrom, mTo);
     const mallShare = mallShareForRange(mFrom, mTo);
     if (totalRevenue > 0 || mallShare > 0) {
-      const settled = settledAmountForRange(mFrom, mTo);
-      rows.push({ label: `${monthNames[cursor.getMonth()]} ${cursor.getFullYear()}`, isYearRow: false, totalRevenue, mallShare, settled, balance: mallShare - settled, sortKey: mTo });
+      const settled = settledAmountForRange(mFrom, mTo), X = rollX(mFrom, mTo, totalRevenue, mallShare);
+      rows.push({ ...X, label: `${monthNames[cursor.getMonth()]} ${cursor.getFullYear()}`, isYearRow: false, totalRevenue, mallShare, settled, balance: Math.abs(X.due - settled) <= 1 ? 0 : X.due - settled, sortKey: mTo });
     }
     cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
   }
@@ -2232,29 +2318,30 @@ async function admBuildRevenueShareStatementPDF(rec){
   if (CONFIG.mdName) { doc.text(`Prepared for: ${pdfSafeText(CONFIG.mdName)}`, 14, y); y += 5; }
   y += 3;
 
+  const drawPage1 = (doc, k) => { const F = 0.5 + k / 2; // k = spacing (1 = normal)
   doc.autoTable({
     startY: y,
     body: [["Units Used", String(rec.unitsUsed), "Total Sessions", String(rec.totalSessions)]],
-    styles: { fontSize: 10 },
+    styles: { fontSize: 10 * F, cellPadding: 1.76 * k },
     columnStyles: { 0: { fontStyle: "bold" }, 2: { fontStyle: "bold" } },
     theme: "plain"
   });
 
   doc.autoTable({
-    startY: doc.lastAutoTable.finalY + 3,
+    startY: doc.lastAutoTable.finalY + 3 * k,
     head: [["Package", "Sessions", "Revenue"]],
     body: (rec.pkgOrder || []).map(k => [pdfSafeText(k), rec.pkgAgg[k].count, fmtMoneyPDF(rec.pkgAgg[k].revenue)]),
-    styles: { fontSize: 9 },
+    styles: { fontSize: 9 * F, cellPadding: 1.76 * k },
     headStyles: { fillColor: [30,30,30], textColor: [230,190,80] }
   });
 
   const recon = mallStmtView(admPaymentMethodReconRows(rec), liveConfig);
   doc.autoTable({
-    startY: doc.lastAutoTable.finalY + 3,
+    startY: doc.lastAutoTable.finalY + 3 * k,
     head: [["Payment Method", "Recorded Amount", "Actual Amount", "Variance"]],
     body: recon.rows.map(r => [r.method, fmtMoneyPDF(r.recorded), fmtMoneyPDF(r.actual), fmtMoneyPDF(r.variance)]),
     foot: [["Total", fmtMoneyPDF(recon.totalRecorded), fmtMoneyPDF(recon.totalActual), fmtMoneyPDF(recon.totalVariance)]],
-    styles: { fontSize: 9 },
+    styles: { fontSize: 9 * F, cellPadding: 1.76 * k },
     headStyles: { fillColor: [30,30,30], textColor: [230,190,80] },
     footStyles: { fillColor: [30,30,30], textColor: [230,190,80], fontStyle: "bold" }
   });
@@ -2271,15 +2358,9 @@ async function admBuildRevenueShareStatementPDF(rec){
   doc.autoTable({
     startY: doc.lastAutoTable.finalY + 6,
     body: [
-      [recon.gstRegistered ? "Total Revenue (incl. GST)" : "Total Revenue", fmtMoneyPDF(recon.finalTotalRevenue)],
-      ...(recon.gstRegistered ? [
-        [`GST (${recon.gstRate}%)`, fmtMoneyPDF(recon.gstAmount)],
-        ["Base Revenue (excl. GST)", fmtMoneyPDF(recon.baseRevenue)]
-      ] : []),
-      [`Mall Share (${rec.mdSharePercent}%${recon.shareOnBase ? " of base" : ""})`, fmtMoneyPDF(recon.finalMdShare)],
-      [`RRG Lounge Share${recon.gstRegistered ? " (after GST)" : ` (${100-rec.mdSharePercent}%)`}`, fmtMoneyPDF(recon.finalOwnerShare)]
+      ...stmtPick(liveConfig, rec.periodFrom, rec.periodTo, mallLines(recon, rec.mdSharePercent, mallGstIn(liveConfig, rec.periodFrom, rec.periodTo, recon.finalMdShare, mallShareForRange), { own: true })).map(([a, v]) => [a, "Rs." + mallM(v).slice(1)])
     ],
-    styles: { fontSize: 11, fontStyle: "bold" },
+    styles: { fontSize: 11 * F, fontStyle: "bold", cellPadding: 1.76 * k },
     theme: "plain"
   });
 
@@ -2290,15 +2371,15 @@ async function admBuildRevenueShareStatementPDF(rec){
     const openGrand = rec.cashRecon.openingTotal || 0;
     const closeGrand = rec.cashRecon.cashTotal || 0;
     doc.autoTable({
-      startY: doc.lastAutoTable.finalY + 8,
+      startY: doc.lastAutoTable.finalY + 8 * k,
       head: [["Cash Denomination", "Opening Count", "Opening Total", "Closing Count", "Closing Total", "Difference"]],
       body: CASH_DENOMS.map(d => {
         const oc = openTotals[d] || 0, cc = closeTotals[d] || 0;
         return [`Rs.${d}`, String(oc), fmtMoneyPDF(oc * d), String(cc), fmtMoneyPDF(cc * d), fmtMoneyPDF((cc - oc) * d)];
       }),
       foot: [["Total", "", fmtMoneyPDF(openGrand), "", fmtMoneyPDF(closeGrand), fmtMoneyPDF(closeGrand - openGrand)]],
-      styles: { fontSize: 8, cellPadding: 1.5 },
-      headStyles: { fillColor: [30,30,30], textColor: [230,190,80], fontSize: 7.5 },
+      styles: { fontSize: 8 * F, cellPadding: 1.5 * k },
+      headStyles: { fillColor: [30,30,30], textColor: [230,190,80], fontSize: 7.5 * F },
       footStyles: { fillColor: [30,30,30], textColor: [230,190,80], fontStyle: "bold" },
       columnStyles: { 0: { fontStyle: "bold" } }
     });
@@ -2322,11 +2403,14 @@ async function admBuildRevenueShareStatementPDF(rec){
     : "Revenue Settlement Status: PENDING";
   doc.setFontSize(10);
   doc.setFont("helvetica", "bold");
-  let statusY = lastY + 16;
+  let statusY = lastY + Math.max(8, 16 * k);
   if (statusY > 285) { doc.addPage(); statusY = 20; }
   doc.text(statusLine, 14, statusY);
+  };
+  drawPage1(doc, stmtFit(liveConfig, drawPage1));
 
   const rollupRows = admBuildCumulativeRollupRows();
+  const showG = !!liveConfig.mallStmtShowGst && rollupRows.some(r => r.gst > 0), showM = rollupRows.some(r => r.mallGst > 0), cells = (r) => [r.label, fmtMoneyPDF(r.totalRevenue)].concat(showG ? [fmtMoneyPDF(r.base), r.gst > 0 ? fmtMoneyPDF(r.gst) : RC_NO] : [], [fmtMoneyPDF(r.mallShare)], showM ? [r.mallGst > 0 ? fmtMoneyPDF(r.mallGst) : "-", fmtMoneyPDF(r.due)] : [], [fmtMoneyPDF(r.settled), fmtMoneyPDF(r.balance)]);
   if (rollupRows.length) {
     doc.addPage();
     let y2 = 16;
@@ -2335,9 +2419,10 @@ async function admBuildRevenueShareStatementPDF(rec){
     doc.text("Cumulative Performance", pageWidth/2, y2, { align: "center" }); y2 += 8;
     doc.autoTable({
       startY: y2,
-      head: [["Period", "Total Revenue", "Mall Share", "Settled", "Balance"]],
-      body: rollupRows.map(r => [r.label, fmtMoneyPDF(r.totalRevenue), fmtMoneyPDF(r.mallShare), fmtMoneyPDF(r.settled), fmtMoneyPDF(r.balance)]),
-      styles: { fontSize: 9, cellPadding: 2 },
+      head: [["Period", "Total Revenue"].concat(showG ? ["Base Value", "GST"] : [], ["Mall Share"], showM ? ["GST on share", "Total payable"] : [], ["Settled", "Balance"])],
+      body: rollupRows.map(cells),
+      foot: [cells(rollupRows.reduce((a, r) => { ["totalRevenue", "mallShare", "settled", "balance", "base", "gst", "mallGst", "due"].forEach(k => a[k] += r[k]); return a; }, { label: "TOTAL", totalRevenue: 0, mallShare: 0, settled: 0, balance: 0, base: 0, gst: 0, mallGst: 0, due: 0 }))], footStyles: { fillColor: [30,30,30], textColor: [230,190,80] }, showFoot: "lastPage",
+      styles: { fontSize: showG || showM ? 7.5 : 9, cellPadding: 2 },
       headStyles: { fillColor: [30,30,30], textColor: [230,190,80] },
       columnStyles: { 0: { fontStyle: "bold" } },
       didParseCell: (data) => {
@@ -2346,17 +2431,6 @@ async function admBuildRevenueShareStatementPDF(rec){
           data.cell.styles.fontStyle = "bold";
         }
       }
-    });
-    const grand = rollupRows.reduce((a,r) => ({
-      totalRevenue: a.totalRevenue + r.totalRevenue, mallShare: a.mallShare + r.mallShare,
-      settled: a.settled + r.settled, balance: a.balance + r.balance
-    }), { totalRevenue: 0, mallShare: 0, settled: 0, balance: 0 });
-    doc.autoTable({
-      startY: doc.lastAutoTable.finalY + 2,
-      body: [["TOTAL", fmtMoneyPDF(grand.totalRevenue), fmtMoneyPDF(grand.mallShare), fmtMoneyPDF(grand.settled), fmtMoneyPDF(grand.balance)]],
-      styles: { fontSize: 9, cellPadding: 2, fontStyle: "bold" },
-      bodyStyles: { fillColor: [30,30,30], textColor: [230,190,80] },
-      theme: "plain"
     });
   }
   return doc;
@@ -2393,13 +2467,7 @@ function admBuildRevenueShareStatementExcel(rec){
   ], { origin: -1, skipHeader: true });
   XLSX.utils.sheet_add_json(ws, [
     {},
-    { A: recon.gstRegistered ? "Total Revenue (incl. GST)" : "Total Revenue", B: recon.finalTotalRevenue },
-    ...(recon.gstRegistered ? [
-      { A: `GST (${recon.gstRate}%)`, B: recon.gstAmount },
-      { A: "Base Revenue (excl. GST)", B: recon.baseRevenue }
-    ] : []),
-    { A: `Mall Share (${rec.mdSharePercent}%${recon.shareOnBase ? " of base" : ""})`, B: recon.finalMdShare },
-    { A: `RRG Lounge Share${recon.gstRegistered ? " (after GST)" : ` (${100-rec.mdSharePercent}%)`}`, B: recon.finalOwnerShare }
+    ...stmtPick(liveConfig, rec.periodFrom, rec.periodTo, mallLines(recon, rec.mdSharePercent, mallGstIn(liveConfig, rec.periodFrom, rec.periodTo, recon.finalMdShare, mallShareForRange), { own: true })).map(([A, B]) => ({ A, B: mallR2(B) }))
   ], { origin: -1, skipHeader: true });
   if (rec.cashRecon && rec.cashRecon.allReconciled) {
     const openTotals = rec.cashRecon.openingDenomTotals || {};
@@ -2463,24 +2531,8 @@ function dailyPerformanceSummaryText(date){
   const cumFromLabel = new Date(monthStart).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
   const cumToLabel = dateObj.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
   const mdPct = liveConfig.mdSharePercent;
-  return `Greetings Sir,
-
-Please find RRG Lounge's performance summary:
-
-Today's (${dayLabel}) Performance
-
-Revenue: ${fmtMoney(dayPm.finalTotalRevenue)}
-Sessions: ${daySummary.totalSessions}
-Units Utilized: ${daySummary.unitsUsed}
-Mall Share (${mdPct}%): ${fmtMoney(dayPm.finalMdShare)}
-
-Cumulative Performance (${cumFromLabel} \u2013 ${cumToLabel})
-
-Revenue: ${fmtMoney(cumPm.finalTotalRevenue)}
-Sessions: ${cumSummary.totalSessions}
-Mall Share (${mdPct}%): ${fmtMoney(cumPm.finalMdShare)}
-
-Thank you.`;
+  const cumF = Object.assign({ finalTotalRevenue: cumRev, finalMdShare: cumPm.finalMdShare }, gstShareCalc(liveConfig, monthStart, date, cumRev, msRecordedRange)), pack = (a, b, f, s, u) => ({ f, sessions: s, units: u, G: mallGstIn(liveConfig, a, b, f.finalMdShare, mallShareForRange) });
+  return mallMsgText(liveConfig, { pct: mdPct, day: dayLabel, from: cumFromLabel, to: cumToLabel, a: pack(date, date, dayPm, daySummary.totalSessions, daySummary.unitsUsed), b: pack(monthStart, date, cumF, cumSummary.totalSessions, null) });
 }
 function wireDailyPerformanceSummary(){
   const out = document.getElementById("dpsOutput"), dateEl = document.getElementById("dpsDate");
@@ -2509,7 +2561,7 @@ async function receiptPdfBytes(sale){
   let bytes = null, name = null;
   api.save = function(n){ bytes = new Uint8Array(this.output("arraybuffer")); name = n; return this; };
   try { await exportReceiptPDFSimple(sale); } finally { api.save = orig; }
-  return { name: name || ((sale.invoiceNo || "Receipt").replace(/[^\w-]/g, "_") + ".pdf"), bytes };
+  return { name: name || ((dispNo(sale.invoiceNo) || "Receipt").replace(/[^\w-]/g, "_") + ".pdf"), bytes };
 }
 /* ---------------------- Sharing files (21 Nov 2026 b) ----------------------
    iPhone shares any file. Android Chrome only shares some types (PDF, pictures...), NOT ZIP or Excel -- it refused
@@ -2526,9 +2578,11 @@ function shareNote(msg){
   n.style.cssText = "position:fixed;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom,0px));background:#16332C;color:#fff;padding:12px 14px;border-radius:10px;font-size:14px;z-index:10000;text-align:center;";
   document.body.appendChild(n); setTimeout(() => n.remove(), 6000);
 }
-function canShareFiles(files){ try { return !!(navigator.share && navigator.canShare && navigator.canShare({ files })); } catch (e) { return false; } }
+function canShareFiles(files){ try { return !!(navigator.share && onPhone() && navigator.canShare && navigator.canShare({ files })); } catch (e) { return false; } }
 function savedNote(filename){ shareNote(`${filename} saved to Downloads \u2014 attach it in WhatsApp from there.`); }
+const onPhone = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 async function shareOrDownloadFile(blob, filename, mime){
+  filename = fileTag(filename);
   const file = new File([blob], filename, { type: mime });
   if (canShareFiles([file])) {
     try { await navigator.share({ files: [file], title: filename }); return "shared"; } catch (e) {
@@ -2563,7 +2617,7 @@ function offerTapToShare(file){
   ]);
 }
 async function zipShownReceipts(btn){
-  if (!receiptsReady()) { alert("The full list is not loaded yet. Please wait until the bills are shown, or choose the month again."); return; }
+  if (!receiptsReady()) { alert("Receipts are still loading \u2014 please wait a moment and try again."); return; }
   const invoices = currentFilteredInvoices();
   if (!invoices.length) { alert("No receipts in the list to zip."); return; }
   const label = (receiptsFilterFrom === receiptsFilterTo) ? receiptsFilterFrom : `${receiptsFilterFrom}_to_${receiptsFilterTo}`;
@@ -2576,7 +2630,7 @@ async function zipShownReceipts(btn){
     }
     btn.textContent = "Zipping\u2026";
     const zip = await buildZip(files);
-    const zipName = `RRG_Receipts_${label}.zip`;
+    const zipName = fileTag(`RRG_Receipts_${label}.zip`);
     const pdfs = files.map(f => new File([f.bytes], f.name, { type: "application/pdf" }));
     // Android: a ZIP can't be shared, PDFs can -> offer "Share as PDFs" (in batches) or "Download ZIP"
     if (!canShareFiles([new File([zip], zipName, { type: "application/zip" })]) && canShareFiles(pdfs.slice(0, 1))) {
@@ -2739,20 +2793,72 @@ const PHONE_CASH_DENOMS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
 let cashTabDate = null, cashTabData = null, cashTabEditing = {};
 async function loadCashTabData(date){
   const prefix = invNoPrefix(date);
-  const [s, sp, adj, cc] = await Promise.all([
+  const [s, sp, adj, cc, late] = await Promise.all([
     fsDb.collection("sessions").where("date", "==", date).get(PH_SERVER),
     fsDb.collection("paymentSplits").where("invoiceNo", ">=", prefix).where("invoiceNo", "<", prefix + "\uf8ff").get(PH_SERVER),
     fsDb.collection("invoiceAdjustments").where("invoiceNo", ">=", prefix).where("invoiceNo", "<", prefix + "\uf8ff").get(PH_SERVER),
-    fsDb.collection("cashCounts").where("date", "==", date).get(PH_SERVER)
+    fsDb.collection("cashCounts").where("date", "==", date).get(PH_SERVER),
+    fsDb.collection("sessions").where("refundDate", "==", date).get(PH_SERVER)
   ]);
   cashTabData = { date,
+    lateRefunds: late.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })).filter(x => x.date !== date),
     sessions: s.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })),
     splits: sp.docs.map(d => d.data()), adjs: adj.docs.map(d => d.data()),
     rawCounts: cc.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) })) };
   cashTabData.counts = cashLatestOnly(cashTabData.rawCounts); // a count saved twice for the day: the latest one counts
   cashTabData.loadedAt = Date.now();
-  cashTabData.fromCache = [s, sp, adj, cc].some(x => x.metadata && x.metadata.fromCache);
+  cashTabData.fromCache = [s, sp, adj, cc, late].some(x => x.metadata && x.metadata.fromCache);
 }
+/* ======================= CASH REFUNDS IN THE CLOSING COUNT + CANCEL REASONS -- 23 Dec 2026 =======================
+   1. Cash refunds (CONFIG.cashFix { on: true, past: true }). "Cash sales" already leaves out a cash bill refunded in
+      cash the same day, but it never took out the cash handed back for a UPI / card bill, so the drawer looked short.
+        out  = cash handed back that day for UPI / card bills (or for a cash bill of an earlier day)
+        keep = cash that stayed in the drawer for a cancelled cash bill (refunded by UPI, or refunded in cash on a later day)
+        upi / card = money the POS still shows for that day's bills that were refunded in cash
+      Only what is EXPECTED changes; no bill is touched. New counts store "shift"; older saved counts are corrected when
+      shown (past: true), never rewritten. The Mall's statement keeps using the values saved at the time.
+   2. Cancel reasons (CONFIG.cancelCfg): reason list with, per reason, which money options show, note count, and the
+      "now make the new bill" reminder. The old bill gets cancelReasonId / cancelReason / newBillNo. */
+function cashFixCfg(){ return Object.assign({ on: true, past: true }, liveConfig.cashFix || {}); }
+function cashShiftCalc(list, splitOf, rowsOf, date, cutoff){
+  const r = { out: 0, keep: 0, upi: 0, card: 0, adj: 0 }, seen = new Set();
+  if (!cashFixCfg().on) return r;
+  for (const s of list) {
+    const amt = Number(s.amount) || 0;
+    if (s.status !== "cancelled" || !s.refunded || s.gapFiller || !amt || !s.refundMethod) continue;
+    if (cutoff && s.endTs && s.endTs > cutoff) continue; // cancelled after that count was saved: it wasn't part of it
+    const rd = s.refundDate || s.date, inCash = s.refundMethod === "Cash";
+    if (s.method === "Split") {
+      if (inCash && rd === date) r.out += amt;
+      if (s.date !== date || !s.invoiceNo || seen.has(s.invoiceNo)) continue;
+      seen.add(s.invoiceNo);
+      if (rowsOf(s.invoiceNo).some(x => !(x.status === "cancelled" && x.refunded))) continue; // the bill still counts in full in the day's totals
+      const sp = splitOf(s.invoiceNo);
+      if (sp) sp.splits.forEach(w => { const a = Number(w.amount) || 0; if (w.method === "Cash") r.keep += a; else if (inCash && w.method === "UPI") r.upi += a; else if (inCash && w.method === "Card") r.card += a; });
+    } else if (s.method === "Cash") {
+      if (inCash) { if (rd === date && s.date !== date) r.out += amt; if (s.date === date && rd !== date) r.keep += amt; }
+      else if (s.date === date) r.keep += amt;
+    } else if (inCash) {
+      if (rd === date) r.out += amt;
+      if (s.date === date) { if (s.method === "UPI") r.upi += amt; else if (s.method === "Card") r.card += amt + (Number(s.cardSurcharge) || 0); }
+    }
+  }
+  r.adj = r.keep - r.out;
+  return r;
+}
+function cashSavedAtMs(rec){ return rec.savedAt || new Date(rec.date + "T" + (rec.time || "23:59:59")).getTime() || null; }
+// A count saved before this build, as it reads with the refunds taken into account (the saved record itself is not changed)
+function cashRecView(rec, shiftFn){
+  if (!rec || rec.shift != null || rec.expected == null || !cashFixCfg().on || !cashFixCfg().past) return rec;
+  const x = shiftFn(rec.date, cashSavedAtMs(rec)), d = rec.type === "closing" ? x.adj : rec.type === "upiReceived" ? x.upi : rec.type === "cardReceived" ? x.card : 0;
+  return d ? Object.assign({}, rec, { expected: rec.expected + d, variance: rec.variance - d, rawRec: rec }) : rec;
+}
+function cashShiftRowsHtml(x){
+  return (x.out ? `<tr><td>Cash given back (cancelled UPI / card bills)</td><td>\u2212 ${fmtMoney(x.out)}</td></tr>` : "")
+    + (x.keep ? `<tr><td>Cash kept (cancelled cash bills refunded by UPI or later)</td><td>+ ${fmtMoney(x.keep)}</td></tr>` : "");
+}
+// This day's bills, plus bills of earlier days whose cash was given back on this day
+function cashTabShift(date, cutoff){ const D = cashTabData; return cashShiftCalc(D.sessions.concat(D.lateRefunds || []), (no) => D.splits.find(p => p.invoiceNo === no), (no) => D.sessions.filter(x => x.invoiceNo === no), date, cutoff); }
 let cashTabBgLoading = false;
 // Same as the dashboard's paymentMethodTotalsForDate, on this day's loaded records
 function cashTabMethodTotals(){
@@ -2794,6 +2900,7 @@ function cashHistoryHTML(rec){
 }
 async function saveCashCount(record, prev){
   record.savedAt = Date.now();
+  if (prev && prev.rawRec) prev = prev.rawRec; // history keeps what was really saved
   // Re-check Firebase just before saving: the shop laptop or the dashboard may have saved this day's entry meanwhile.
   // Then this save EDITS that entry (and folds any extra copies into its history) instead of creating a second one.
   let extras = [];
@@ -2814,6 +2921,225 @@ async function saveCashCount(record, prev){
   await fsDb.collection("cashCounts").doc(String(id)).set(record); // same shape as the dashboard: id is the document key
   for (const x of extras) await fsDb.collection("cashCounts").doc(String(x.id)).delete();
 }
+/* ======================= DAILY CHECK -- 26 Dec 2026 (same code in the dashboard and the phone page) =======================
+   One answer per day: does the money tally? (1) UPI / card received against the bills, (2) drawer count against the cash it
+   should have, (3) both together. Everything is worked out live from the bills and counts; no bill or count is changed here.
+   Saved per day in cashOps as ONE record { id: YYYYMMDD, type: "dayCheck", moves: [...], check: {...} } (Admin logins only, by the rules).
+     moves = "day correction": an amount that was entered as cash but came by UPI (or the reverse). Only possible when one side is
+             over and the other is short. The bills keep what they say; the day's totals follow the correction. Can be undone.
+     check = "looked at": reason + note + the difference at that time. If the difference changes later, the day shows again.
+   Settings: CONFIG.dayCheck { on, from, tol, days, remind, move, reasons, phoneDays }; CONFIG.cancelView { hide }. */
+const DY_REASONS = ["Bill entered under the wrong payment type", "Refund entered wrongly", "Counting mistake", "Sale not billed", "Payment not received", "Bank / Paytm timing", "Other"];
+const dyNum = (v, d, a, b) => { const n = Number(v); return v === "" || v == null || !isFinite(n) ? d : Math.min(b, Math.max(a, n)); };
+function dyCfg(C){ const c = (C && C.dayCheck) || {}; return { on: c.on !== false, from: c.from || "", tol: dyNum(c.tol, 1, 0, 100), days: dyNum(c.days, 31, 7, 92), remind: dyNum(c.remind, 2, 0, 30), move: c.move !== false, phoneDays: dyNum(c.phoneDays, 7, 2, 31),
+  reasons: Array.isArray(c.reasons) && c.reasons.length ? c.reasons : DY_REASONS }; }
+const dyId = (date) => Number(date.replace(/-/g, "")), dyR = (x) => Math.round(x * 100) / 100, dyAbs = (v) => fmtMoney(Math.abs(v));
+function dyMoved(rec){ return dyR(((rec && rec.moves) || []).reduce((a, m) => m.undone ? a : a + (m.from === "Cash" ? 1 : -1) * (Number(m.amount) || 0), 0)); } // + = cash to UPI / card
+function dyMovedTo(rec, meth){ return dyR(((rec && rec.moves) || []).reduce((a, m) => m.undone ? a : a + (m.to === meth ? 1 : m.from === meth ? -1 : 0) * (Number(m.amount) || 0), 0)); }
+const dySur = (s) => (Number(s.cardSurcharge) > 0 && !(s.status === "cancelled" && s.refunded)) ? Number(s.cardSurcharge) : 0;
+/* h = { date, today, cfg, list: this day's bill lines, late: lines of other days refunded on this day, split(no), adj(no), counts: this day's cash counts,
+         rec: the dayCheck record, stmt: { gross, cov } of the imported statements (cov = payment types they hold) or null, cov: Set of payment types that go to the POS } */
+function dyDay(h){
+  const T = { Cash: 0, UPI: 0, Card: 0 }, seen = new Set(), seenA = new Set(), tol = h.cfg.tol, add = (m, a) => { T[m] = (T[m] || 0) + (Number(a) || 0); };
+  for (const s of h.list) {
+    if (s.invoiceNo && !seenA.has(s.invoiceNo)) { seenA.add(s.invoiceNo); const a = h.adj(s.invoiceNo); if (a) add(a.method, a.amount); }
+    const amt = collectedAmount(s); if (amt <= 0) continue;
+    if (s.method === "Split") { if (!s.invoiceNo || seen.has(s.invoiceNo)) continue; seen.add(s.invoiceNo); const sp = h.split(s.invoiceNo); if (sp) sp.splits.forEach(w => add(w.method, w.amount)); }
+    else { add(s.method, amt); if (s.method === "Card") T.Card += dySur(s); }
+  }
+  const x = cashShiftCalc(h.list.concat(h.late || []), h.split, (no) => h.list.filter(b => b.invoiceNo === no), h.date), C = cashLatestOnly(h.counts), on = (t) => C.find(c => c.type === t);
+  const open = on("opening"), close = on("closing"), ub = on("upiReceived"), cb = on("cardReceived"), hasU = h.cov.has("UPI"), hasC = h.cov.has("Card");
+  const r = { date: h.date, rec: h.rec || null, totals: T, refCash: (hasU ? x.upi : 0) + (hasC ? x.card : 0), missing: [] };
+  r.cashExp = open ? dyR(open.total + T.Cash + x.adj) : null; r.cashGot = close ? close.total : null; r.cashDiff = open && close ? dyR(close.total - r.cashExp) : null;
+  r.digExp = dyR((hasU ? T.UPI : 0) + (hasC ? T.Card : 0) + r.refCash); const sU = !!(h.stmt && h.stmt.cov.has("UPI")), sC = !!(h.stmt && h.stmt.cov.has("Card")), eU = hasU && !sU, eC = hasC && !sC, entered = (eU && ub) || (eC && cb); // a payment type without a statement uses the staff entry
+  r.digGot = h.stmt || entered ? dyR((h.stmt ? h.stmt.gross : 0) + (eU && ub ? Number(ub.total) || 0 : 0) + (eC && cb ? Number(cb.total) || 0 : 0)) : null; r.src = h.stmt ? (entered ? "both" : "statement") : entered ? "entry" : "";
+  const noU = eU && !ub && T.UPI + x.upi > 0, noC = eC && !cb && T.Card + x.card > 0;
+  if (r.digGot == null && !r.digExp) r.digGot = 0; r.digDiff = r.digGot == null ? null : dyR(r.digGot - r.digExp);
+  if (h.list.length || open || close || ub || cb) { if (!open) r.missing.push("Opening Float"); if (!close) r.missing.push("Closing Count"); if (r.digGot == null) r.missing.push("UPI / card amount"); else if (noU || noC) r.missing.push(noU ? "UPI amount" : "Card amount"); } else r.none = true;
+  r.moved = dyMoved(h.rec); r.cancels = h.list.filter(s => s.status === "cancelled" && s.paymentStatus === "paid" && !s.gapFiller && Number(s.amount) > 0); r.lateCancels = (h.late || []).filter(s => s.status === "cancelled" && s.refunded);
+  if (r.none) { r.status = "none"; r.text = "No bills"; return r; }
+  if (r.missing.length) { r.status = h.date === h.today ? "wait" : "missing"; r.text = `${h.date === h.today ? "Waiting for" : "Not entered:"} ${r.missing.join(", ")}`; return r; }
+  r.p = dyR(r.digDiff - r.moved); r.q = dyR(r.cashDiff + r.moved); r.together = dyR(r.p + r.q);
+  const near = (v) => Math.abs(v) <= tol, ck = h.rec && h.rec.check, side = (v, a, b) => v > 0 ? `${dyAbs(v)} ${a}` : `${dyAbs(v)} ${b}`;
+  r.canMove = h.cfg.move && ((r.p > tol && r.q < -tol) || (r.p < -tol && r.q > tol)); r.moveAmt = r.canMove ? Math.min(Math.abs(r.p), Math.abs(r.q)) : 0; r.moveFrom = r.p > 0 ? "Cash" : "UPI";
+  r.finds = near(r.p) && near(r.q) ? [] : dyFinds(h, r);
+  if (near(r.p) && near(r.q)) { const why = []; if (r.refCash) why.push(`${fmtMoney(r.refCash)} of UPI / card bills refunded in cash`); if (r.moved) why.push(`${dyAbs(r.moved)} moved from ${r.moved > 0 ? "cash to UPI" : "UPI to cash"}`);
+    r.status = r.moved ? "explained" : "ok"; r.text = "Tallies" + (why.length ? ": " + why.join(", ") : ""); return r; }
+  if (ck && Math.abs((Number(ck.p) || 0) - r.p) <= tol && Math.abs((Number(ck.q) || 0) - r.q) <= tol) { r.status = "explained"; r.checked = true; r.text = `Checked: ${ck.reason}${ck.note ? " (" + ck.note + ")" : ""}`; return r; }
+  r.changed = !!ck;
+  if (near(r.together)) { r.status = "swap"; r.text = `Tallies together. ${side(r.p, "too much in UPI", "too little in UPI")}, ${side(r.q, "too much in cash", "too little in cash")}`; }
+  else { r.status = "check"; r.text = `${dyAbs(r.together)} ${r.together > 0 ? "more" : "less"} than the bills`; }
+  if (r.changed) r.text += ". Changed after it was checked";
+  return r;
+}
+/* What could explain it. kind "refund" = correct that cancelled bill; "method" = one bill of exactly that amount under the wrong payment type; "look" = check these bills */
+function dyFinds(h, r){
+  const F = [], p = r.p, q = r.q, tol = h.cfg.tol, big = (v) => Math.abs(v) > tol, eq = (a, v) => big(v) && Math.abs(a - Math.abs(v)) <= tol, better = (dp, dq) => Math.abs(p + dp) + Math.abs(q + dq) < Math.abs(p) + Math.abs(q) - tol && Math.abs(p + dp + q + dq) <= Math.abs(p + q) + tol; // the fix must not open a new gap
+  r.cancels.concat(r.lateCancels).forEach(s => { if (!s.refunded || !s.refundMethod || s.method === "Split") return; const a = Number(s.amount), dig = s.method !== "Cash" && s.date === h.date;
+    if (s.refundMethod === "Cash" && (eq(a, p) || eq(a, q)) && better(dig ? a : 0, -a)) F.push({ kind: "refund", no: s.invoiceNo, to: "UPI", text: `Bill ${shortNo(s.invoiceNo)}: the ${fmtMoney(a)} refund is saved as cash. It was probably given by UPI.` });
+    if (s.refundMethod === "UPI" && (eq(a, p) || eq(a, q)) && better(dig ? -a : 0, a)) F.push({ kind: "refund", no: s.invoiceNo, to: "Cash", text: `Bill ${shortNo(s.invoiceNo)}: the ${fmtMoney(a)} refund is saved as UPI. It was probably given in cash.` }); });
+  const by = {}; h.list.forEach(s => { if (!s.invoiceNo || collectedAmount(s) <= 0 || s.method === "Split" || s.method === "Pending") return; const b = by[s.invoiceNo] = by[s.invoiceNo] || { no: s.invoiceNo, m: s.method, a: 0 }; b.a += collectedAmount(s) + (s.method === "Card" ? dySur(s) : 0); });
+  const B = Object.values(by), list = (L) => `${L.slice(0, 6).map(b => shortNo(b.no)).join(", ")}${L.length > 6 ? ` and ${L.length - 6} more` : ""}`;
+  const fixed = F.length > 0; if (r.canMove && !fixed) { const L = B.filter(b => (b.m === "Cash") === (p > 0) && eq(b.a, r.moveAmt)); F.push({ kind: "method", text: L.length ? `${p > 0 ? "A cash bill was probably paid by UPI" : "A UPI / card bill was probably paid in cash"}. ${L.length === 1 ? "One bill has" : L.length + " bills have"} this amount: ${list(L)}.` : `${dyAbs(r.moveAmt)} was probably entered under the wrong payment type. No single bill has this amount.`, nos: L.map(b => b.no) }); }
+  if (big(p + q) || !r.canMove) {
+    if (p < -tol) { const L = B.filter(b => b.m !== "Cash" && eq(b.a, p)); if (L.length) F.push({ kind: "look", text: `Payment may not have been received for ${L.length === 1 ? "this bill" : "one of these bills"}: ${list(L)}.`, nos: L.map(b => b.no) }); }
+    if (p > tol) F.push({ kind: "look", text: "UPI / card received more than the bills: a sale may not have been billed, or a UPI refund was not sent." });
+    if (q > tol && p >= -tol) F.push({ kind: "look", text: "More cash than the bills: a sale may not have been billed, or a cash refund was not given." });
+    if (q < -tol && p <= tol) F.push({ kind: "look", text: "Less cash than the bills: count again, or check cash taken out that day." });
+  }
+  return F;
+}
+function dyStmt(devs, day){ let g = 0; const cov = new Set(); devs.forEach(d => { const x = day(d.id); if (x) { g += Number(x.gross) || 0; (d.methods || ["UPI", "Card"]).forEach(m => cov.add(m)); } }); return cov.size ? { gross: g, cov } : null; }
+function shortNo(no){ const m = /-(\d+)$/.exec(no || ""); return m ? m[1] : (no || ""); }
+const DY_LOOK = { ok: ["#2e9e5b", "Tallies"], explained: ["#d98a1f", "Explained"], swap: ["#d98a1f", "Tallies together"], check: ["#d9483b", "Needs checking"], missing: ["#8a8a8a", "Not entered"], wait: ["#8a8a8a", "Waiting"], none: ["#8a8a8a", "No bills"] };
+function dyDot(st){ return `<span style="display:inline-block; width:11px; height:11px; border-radius:50%; background:${DY_LOOK[st][0]}; margin-right:6px; vertical-align:middle;"></span>`; }
+function dySide(v){ return v == null ? "\u2014" : Math.abs(v) < 0.005 ? "\u20b90" : `${dyAbs(v)} ${v > 0 ? "over" : "short"}`; }
+function dyTotals(R){ const n = (k) => R.filter(r => r.status === k).length; const D = R.filter(r => r.together != null); return { ok: n("ok"), explained: n("explained"), swap: n("swap"), check: n("check"), missing: n("missing"), net: dyR(D.reduce((a, r) => a + r.together, 0)) }; }
+/* one day's details; edit = may correct */
+function dyDetailHtml(r, cfg, edit){
+  const E = escapeHtml, row = (a, b, c, d) => `<tr><td>${a}</td><td>${b == null ? "\u2014" : fmtMoney2x(b)}</td><td>${c == null ? "\u2014" : fmtMoney2x(c)}</td><td><b>${dySide(d)}</b></td></tr>`, mv = ((r.rec && r.rec.moves) || []), ck = r.rec && r.rec.check, C = r.cancels.concat(r.lateCancels);
+  return `<div class="dy-detail" style="padding:4px 0 10px;">
+    <table class="data-table"><thead><tr><th></th><th>Should be</th><th>Received</th><th>Gap</th></tr></thead><tbody>${row(`UPI / card<div style="opacity:.7; font-size:12px;">${r.src === "statement" ? "from the statement" : r.src === "both" ? "statement + staff entry" : r.src === "entry" ? "staff entry" : "not entered"}</div>`, r.digExp, r.digGot, r.digDiff)}${row("Cash", r.cashExp, r.cashGot, r.cashDiff)}${r.moved ? `<tr><td>Day correction</td><td colspan="2">${dyAbs(r.moved)} from ${r.moved > 0 ? "cash to UPI" : "UPI to cash"}</td><td>UPI ${dySide(r.p)}, cash ${dySide(r.q)}</td></tr>` : ""}</tbody></table>
+    <p style="margin:8px 0;">${dyDot(r.status)}<b>${E(r.text)}</b></p>
+    ${(r.finds || []).map((f, i) => `<div style="margin:4px 0;">\u2022 ${E(f.text)} ${edit && f.kind === "refund" ? `<button class="btn btn-small btn-outline dy-ref" data-no="${E(f.no)}">Correct refund</button>` : ""}</div>`).join("")}
+    ${edit && r.canMove ? `<div style="margin:8px 0;"><button class="btn btn-small ${r.finds.some(f => f.kind === "refund") ? "btn-outline" : "btn-primary"} dy-move">${r.finds.some(f => f.kind === "refund") ? "If the refund is right, move" : "Move"} ${fmtMoney(r.moveAmt)} from ${r.moveFrom === "Cash" ? "cash to UPI" : "UPI to cash"}</button> <span style="opacity:.75; font-size:13px;">The bills don't change. You can undo it.</span></div>` : ""}
+    ${mv.length ? `<div style="margin:8px 0;">${mv.map((m, i) => `<div style="${m.undone ? "opacity:.55; text-decoration:line-through;" : ""}">${fmtMoney(m.amount)} moved from ${m.from === "Cash" ? "cash to UPI" : "UPI to cash"} by ${E(m.by)}, ${E(dyWhen(m.at))}${edit && !m.undone ? ` <button class="btn btn-small btn-outline dy-undo" data-i="${i}">Undo</button>` : ""}</div>`).join("")}</div>` : ""}
+    ${C.length ? `<div style="margin-top:10px; font-weight:600;">Cancelled that day</div>${C.map(s => `<div style="margin:4px 0;">${E(shortNo(s.invoiceNo))} \u00b7 ${E(cartItemName(s.chairName, s.packageLabel, s.unitType))} \u00b7 ${fmtMoney(s.amount)} by ${E(s.method)} \u00b7 ${s.refunded ? "refunded by " + E(s.refundMethod === "Cash" ? "cash" : s.refundMethod || "?") : "no refund"}${s.newBillNo ? ` \u00b7 new bill ${E(shortNo(s.newBillNo))}` : ""}${s.date !== r.date ? ` \u00b7 bill of ${E(dmyShort(s.date))}` : ""} ${edit && s.invoiceNo ? `<button class="btn btn-small btn-outline dy-ref" data-no="${E(s.invoiceNo)}" data-date="${E(s.date)}">Correct</button>` : ""}</div>`).join("")}` : ""}
+    ${edit && r.p != null && (r.status === "check" || r.status === "swap") ? `<div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:6px; align-items:center;"><select class="dy-why">${cfg.reasons.map(x => `<option>${E(x)}</option>`).join("")}</select><input class="dy-note" maxlength="120" placeholder="Note (optional)"><button class="btn btn-small btn-outline dy-ok">Mark as checked</button></div>` : ""}
+    ${ck ? `<div style="margin-top:8px; font-size:13px; opacity:.85;">Checked by ${E(ck.by)}, ${E(dyWhen(ck.at))}: ${E(ck.reason)}${ck.note ? " \u2014 " + E(ck.note) : ""}${edit ? ` <button class="btn btn-small btn-outline dy-unck">Remove the check</button>` : ""}</div>` : ""}</div>`;
+}
+function fmtMoney2x(v){ return Math.abs(v - Math.round(v)) < 0.005 ? fmtMoney(Math.round(v)) : "\u20b9" + v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function dyWhen(t){ return new Date(t).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); }
+/* All changes go through one transaction on the day's record, so the phone and the dashboard can't overwrite each other */
+async function dyChange(date, who, fn){
+  const ref = fsDb.collection("cashOps").doc(String(dyId(date)));
+  const make = (old) => { const n = fn(JSON.parse(JSON.stringify(old || { date, type: "dayCheck", moves: [], check: null, history: [] }))); n.date = date; n.type = "dayCheck"; n.time = timeStr(new Date()); n.staff = who; n.history = (n.history || []).slice(-30); return n; };
+  if (typeof OFFLINE_BUILD !== "undefined" && OFFLINE_BUILD) { const s = await ref.get(), n = make(s.exists ? s.data() : null); await ref.set(n); return n; }
+  let out; await fsDb.runTransaction(async (t) => { const s = await t.get(ref); out = make(s.exists ? s.data() : null); t.set(ref, out); }); return out;
+}
+/* wires the buttons of one day's details. o = { r, who, fix(no, date), done() } */
+function dyWire(el, o){
+  const r = o.r, run = async (b, fn) => { b.disabled = true; try { await fn(); await o.done(); } catch (e) { b.disabled = false; alert(/offline|unavailable/i.test(e.message || "") ? "No internet. Nothing was changed. Please try again when connected." : "Couldn't save: " + e.message); } }, on = (s, f) => el.querySelectorAll(s).forEach(b => b.addEventListener("click", () => f(b))), log = (n, what) => { n.history = (n.history || []).concat([{ at: Date.now(), by: o.who, what }]); };
+  on(".dy-ref", (b) => o.fix(b.dataset.no, b.dataset.date || r.date));
+  on(".dy-move", (b) => { const to = r.moveFrom === "Cash" ? "UPI" : "Cash"; if (!confirm(`Move ${fmtMoney(r.moveAmt)} from ${r.moveFrom === "Cash" ? "cash to UPI" : "UPI to cash"} for ${dmyShort(r.date)}?\n\nThe day's totals will match what was received. No bill is changed, and you can undo this.`)) return;
+    run(b, () => dyChange(r.date, o.who, n => { if (Math.abs(dyMoved(n) - r.moved) > 0.005) throw new Error("this day was just changed on another device. Please refresh."); n.moves.push({ from: r.moveFrom, to, amount: r.moveAmt, by: o.who, at: Date.now() }); log(n, `moved ${r.moveAmt} ${r.moveFrom} to ${to}`); return n; })); });
+  on(".dy-undo", (b) => { if (confirm("Undo this correction?")) run(b, () => dyChange(r.date, o.who, n => { const m = n.moves[+b.dataset.i]; if (m) { m.undone = Date.now(); m.undoneBy = o.who; log(n, `undid ${m.amount} ${m.from} to ${m.to}`); } return n; })); });
+  on(".dy-ok", (b) => run(b, () => dyChange(r.date, o.who, n => { n.check = { reason: el.querySelector(".dy-why").value, note: el.querySelector(".dy-note").value.trim(), by: o.who, at: Date.now(), p: r.p, q: r.q }; log(n, "checked: " + n.check.reason); return n; })));
+  on(".dy-unck", (b) => run(b, () => dyChange(r.date, o.who, n => { n.check = null; log(n, "check removed"); return n; })));
+}
+/* Clean list of bills: a bill that is fully cancelled and refunded is left out unless asked for; the new bill says what it replaced */
+function cxHide(C){ if (currentUserRole === "mall_admin" && ((C && C.cancelView) || {}).hide == null) return false; return ((C && C.cancelView) || {}).hide !== false; }
+function cxGone(inv){ return !!inv.sessions.length && inv.sessions.every(s => s.status === "cancelled" && !s.gapFiller && (s.refunded || s.paymentStatus === "pending")); }
+function cxWas(all){ const m = {}; all.forEach(s => { if (s.status === "cancelled" && s.newBillNo) { const x = m[s.newBillNo] = m[s.newBillNo] || {}; x[s.invoiceNo] = (x[s.invoiceNo] || 0) + (Number(s.amount) || 0); } }); return m; }
+function cxWasText(m, no){ const x = m[no]; return x ? Object.keys(x).map(o => `Changed from ${fmtMoney(x[o])} (bill ${shortNo(o)})`).join(", ") : ""; }
+// One-item cancellations: the bill stays, the cancelled item is left out of the item list and counted in a small note
+function cxItems(C, inv, label, showAll){ const L = cxHide(C) && !showAll && !cxGone(inv) ? inv.sessions.filter(s => !(s.status === "cancelled" && s.refunded && !s.gapFiller)) : inv.sessions, X = inv.sessions.filter(s => !L.includes(s)); return { text: L.map(label).join(", "), note: X.length ? `${X.length} cancelled ${X.length === 1 ? "item" : "items"} not shown (${fmtMoney(X.reduce((a, s) => a + (Number(s.amount) || 0), 0))})` : "" }; }
+/* ---------------- Daily check on the phone (Admin; Access -> phone page -> Daily check) ----------------
+   Loads only when opened, one day at a time; the list of the last days only when its button is pressed. */
+let dyDate = null, dyData = null, dyListRows = null, dyBusy = 0;
+const DY_DEVS = [{ id: "pos1", name: "Paytm", on: true, from: "", to: "", methods: ["UPI", "Card"], delayDays: 1, format: "paytm", dateFmt: "dmy", map: {} }]; // same default devices as this shop's dashboard
+const dyDevs = () => { const P = liveConfig.pos || {}; return Array.isArray(P.devices) && P.devices.length ? P.devices : DY_DEVS; };
+const dyPhoneCov = (date) => { const P = liveConfig.pos || {}; if (P.on === false) return new Set(["UPI", "Card"]); const s = new Set(); dyDevs().forEach(d => { if (d.on !== false && (!d.from || date >= d.from) && (!d.to || date <= d.to)) (d.methods || ["UPI", "Card"]).forEach(m => s.add(m)); }); return s.size ? s : new Set(["UPI", "Card"]); };
+const dyShift = (date, n) => { const [y, m, d] = date.split("-").map(Number); return todayStr(new Date(y, m - 1, d + n)); };
+async function dyLoad(from, to){
+  const col = (c) => fsDb.collection(c), rows = (s) => s.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
+  const dev = (liveConfig.pos && liveConfig.pos.on === false) ? [] : dyDevs(), mon = [...new Set([from.slice(0, 7), to.slice(0, 7)])], ids = []; dev.forEach(d => mon.forEach(m => ids.push(DY_POSID(d.id, m))));
+  const [s, sp, aj, cc, late, op, ...st] = await Promise.all([col("sessions").where("date", ">=", from).where("date", "<=", to).get(PH_SERVER), byBillNo("paymentSplits", from, to), byBillNo("invoiceAdjustments", from, to),
+    col("cashCounts").where("date", ">=", from).where("date", "<=", to).get(PH_SERVER), col("sessions").where("refundDate", ">=", from).where("refundDate", "<=", to).get(PH_SERVER), col("cashOps").where("date", ">=", from).where("date", "<=", to).get(PH_SERVER)].concat(ids.map(i => col("posSettle").doc(i).get(PH_SERVER).catch(() => null))));
+  const SD = {}; ids.forEach((i, k) => { const q = st[k]; if (q && q.exists) SD[i] = q.data().days || {}; });
+  const S = rows(s), L = rows(late), SP = {}, AJ = {}, O = {}, cfg = dyCfg(liveConfig), out = []; sp.docs.forEach(d => { const x = d.data(); SP[x.invoiceNo] = x; }); aj.docs.forEach(d => { const x = d.data(); AJ[x.invoiceNo] = x; }); op.docs.forEach(d => { const x = d.data(); if (x.type === "dayCheck") O[x.date] = x; }); const CC = rows(cc);
+  for (let d = to; d >= from; d = dyShift(d, -1)) {
+    out.push(dyDay({ date: d, today: todayStr(), cfg, list: S.filter(x => x.date === d), late: L.filter(x => x.refundDate === d && x.date !== d), split: (no) => SP[no], adj: (no) => AJ[no], counts: CC.filter(x => x.date === d), rec: O[d] || null, stmt: dyStmt(dev, id => (SD[DY_POSID(id, d.slice(0, 7))] || {})[d]), cov: dyPhoneCov(d) })); }
+  return out;
+}
+const DY_POSID = (dev, ym) => `${dev}_${ym}`;
+async function renderDayCheckTab(force){
+  const el = document.getElementById("mainContent"); if (!el) return; el.classList.remove("op-grid"); if (!dyDate) dyDate = todayStr();
+  if (!force && document.getElementById("dyRoot")) return; // live sale updates don't redraw or reload this screen
+  const me = ++dyBusy; if (force !== "keep" || !dyData) { el.innerHTML = `<div id="dyRoot"><div class="panel"><div class="panel-title">Daily check</div><p class="panel-help">Loading\u2026</p></div></div>`; try { const r = (await dyLoad(dyDate, dyDate))[0]; if (me !== dyBusy || currentTab !== "daycheck") return; dyData = r; } catch (e) { if (me === dyBusy) el.innerHTML = `<div id="dyRoot"><div class="panel"><div class="panel-title">Daily check</div><p>Couldn't load. Check the internet and try again.</p><p class="panel-help">${escapeHtml(e.message)}</p><button class="btn btn-primary btn-small" id="dyAgain">Try again</button></div></div>`; const b = document.getElementById("dyAgain"); if (b) b.addEventListener("click", () => renderDayCheckTab(true)); return; } }
+  const cfg = dyCfg(liveConfig), edit = phoneAccess("dayCheck") === "edit", r = dyData, L = dyListRows;
+  el.innerHTML = `<div id="dyRoot"><div class="panel"><div class="panel-title">Daily check</div><div style="display:flex; gap:6px; align-items:center; margin-bottom:8px;"><button class="btn btn-outline btn-small" id="dyPrev" aria-label="Day before">\u2190</button><input type="date" id="dyDay" value="${dyDate}" max="${todayStr()}" style="flex:1; min-width:0;"><button class="btn btn-outline btn-small" id="dyNext" aria-label="Next day" ${dyDate >= todayStr() ? "disabled" : ""}>\u2192</button><button class="btn btn-outline btn-small" id="dyRe">Refresh</button></div>
+    <div id="dyDet" style="overflow-x:auto;">${r.status === "none" ? "<p>No bills on this day.</p>" : dyDetailHtml(r, cfg, edit)}</div></div>
+    <div class="panel">${L ? `<div class="panel-title">Last ${cfg.phoneDays} days</div>${L.map(x => `<button class="dy-go" data-d="${x.date}" style="display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid rgba(128,128,128,.3); padding:11px 2px; font:inherit; color:inherit;">${dyDot(x.status)}<b>${dmyShort(x.date)}</b> \u00b7 ${escapeHtml(x.text)}</button>`).join("")}` : `<button class="btn btn-outline" id="dyWeek" style="width:100%;">Show the last ${cfg.phoneDays} days</button>`}</div></div>`;
+  const $ = (i) => document.getElementById(i), go = (d) => { if (!d || d > todayStr()) return; dyDate = d; renderDayCheckTab(true); };
+  $("dyPrev").addEventListener("click", () => go(dyShift(dyDate, -1))); $("dyNext").addEventListener("click", () => go(dyShift(dyDate, 1))); $("dyDay").addEventListener("change", () => go($("dyDay").value)); $("dyRe").addEventListener("click", () => { dyListRows = null; renderDayCheckTab(true); });
+  if ($("dyWeek")) $("dyWeek").addEventListener("click", async () => { const b = $("dyWeek"); b.disabled = true; b.textContent = "Loading\u2026"; try { dyListRows = (await dyLoad(dyShift(todayStr(), 1 - cfg.phoneDays), todayStr())).filter(x => x.status !== "none"); if (currentTab === "daycheck") renderDayCheckTab("keep"); } catch (e) { b.disabled = false; b.textContent = "Couldn't load. Try again"; } });
+  el.querySelectorAll(".dy-go").forEach(b => b.addEventListener("click", () => { go(b.dataset.d); window.scrollTo(0, 0); }));
+  const done = async () => { const d = dyDate; await renderDayCheckTab(true); if (dyListRows) { dyListRows = dyListRows.map(x => x.date === d ? dyData : x); renderDayCheckTab("keep"); } };
+  dyWire($("dyDet"), { r, who: currentStaffName(), done, fix: (no) => dyFixRefund(r.cancels.concat(r.lateCancels).filter(s => s.invoiceNo === no), done) });
+}
+/* Correct a cancelled bill: reason and how the money went back (same record and history as the dashboard's Cancel details) */
+function dyFixRefund(rows, done){
+  if (!rows.length || phoneAccess("dayCheck") !== "edit") return; const cc = liveConfig.cancelCfg || {}, R = Array.isArray(cc.reasons) && cc.reasons.length ? cc.reasons : [{ id: "customer", name: "Customer cancelled" }, { id: "package", name: "Package changed" }, { id: "wrong", name: "Wrong entry" }], cur = (s) => s.refunded ? (s.refundMethod || "?") : "None", E = escapeHtml, nm = (s) => { const r = R.find(x => x.id === s.cancelReasonId); return (r && r.name) || s.cancelReason || ""; };
+  const ov = document.createElement("div"); ov.id = "dyFix"; ov.style.cssText = "position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:10001; display:flex; align-items:flex-start; justify-content:center; padding:16px; overflow-y:auto;";
+  ov.innerHTML = `<div class="panel" style="max-width:460px; width:100%; margin:0;"><div class="panel-title">Cancelled bill ${E(dispNo(rows[0].invoiceNo))}</div>${rows.map((s, i) => `<div style="margin-bottom:12px;"><b>${E(cartItemName(s.chairName, s.packageLabel, s.unitType))}</b> \u00b7 ${fmtMoney(s.amount)} \u00b7 paid by ${E(s.method)}
+    <label style="display:block; margin-top:6px;">How the money went back<select class="df-m" style="width:100%;">${[["?", "Refunded, method not saved"], ["Cash", "Refund by cash"], ["UPI", "Refund by UPI"], ["None", "No refund (counts as a sale)"]].filter(([v]) => v !== "?" || cur(s) === "?").map(([v, t]) => `<option value="${v}" ${v === cur(s) ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <label style="display:block; margin-top:6px;">Reason<select class="df-r" style="width:100%;"><option value="">${E(!s.cancelReasonId && s.cancelReason ? s.cancelReason : "Not given")}</option>${R.map(r => `<option value="${E(r.id)}" ${r.id === s.cancelReasonId ? "selected" : ""}>${E(r.name)}</option>`).join("")}</select></label></div>`).join("")}
+    <button class="btn btn-primary" id="dfSave">Save</button> <button class="btn btn-outline" id="dfClose">Close</button></div>`;
+  document.body.appendChild(ov); const close = () => ov.remove(), M = ov.querySelectorAll(".df-m"), Q = ov.querySelectorAll(".df-r"); ov.querySelector("#dfClose").addEventListener("click", close);
+  ov.querySelector("#dfSave").addEventListener("click", async (ev) => { const btn = ev.currentTarget, plan = [];
+    rows.forEach((s, i) => { const m = M[i].value, rid = Q[i].value; if (m === cur(s) && rid === (s.cancelReasonId || "")) return; const u = { cancelHistory: (s.cancelHistory || []).concat([{ at: new Date().toISOString(), by: currentStaffName(), reason: nm(s), money: cur(s), newBillNo: s.newBillNo || "" }]).slice(-20) };
+      if (rid) { u.cancelReasonId = rid; u.cancelReason = R.find(r => r.id === rid).name; } else if (s.cancelReasonId) { u.cancelReasonId = null; u.cancelReason = null; }
+      if (m !== cur(s)) { u.refunded = m !== "None"; u.refundMethod = m === "None" || m === "?" ? null : m; u.refundDate = u.refunded ? (s.refundDate || s.date) : null; if (m !== "Cash") u.refundDenominations = null; } plan.push([s, u, (m === "None") !== (cur(s) === "None")]); });
+    if (!plan.length) { close(); return; } if (plan.some(x => x[2]) && !confirm("This changes the day's sales total: \"No refund\" counts as a sale, a refund does not. Continue?")) return;
+    btn.disabled = true; try { const b = fsDb.batch(); plan.forEach(([s, u]) => b.update(fsDb.collection("sessions").doc(String(s.id)), u)); await b.commit(); close(); await done(); } catch (e) { btn.disabled = false; alert("Couldn't save: " + e.message); } });
+}
+const MALLC = () => liveConfig;
+/* ======================= MALL SHARE ON BASE VALUE + THE MALL'S OWN GST -- 26 Dec 2026 (same code in the dashboard and the phone page) =======================
+   mallGstFrom: the Mall adds its GST (mallShareGstRate %) on its share from this date. mallPre { status: "" (not confirmed) | "yes" | "no", from, to }: the same GST asked
+   later for months already settled; "yes" = it is due, so it shows as pending until it is paid (Mall Share -> Mall GST paid for earlier months = mallArrears).
+   Nothing is stored on a bill or a settlement: change a date or a rate and every message, statement and month follows. */
+const mallR2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+function mallDayAdd(d, n){ const [y, m, k] = d.split("-").map(Number); return todayStr(new Date(y, m - 1, k + n)); }
+function mallPreCfg(c){ const p = (c && c.mallPre) || {}; return { status: p.status || "", from: p.from || "2026-07-01", to: p.to || (c && c.mallGstFrom ? mallDayAdd(c.mallGstFrom, -1) : "2026-11-30") }; }
+function mallGstRate(c){ return Number(c && c.mallShareGstRate) || 0; }
+// GST the Mall charges on its share of [from, to]; shareFn(a, b) = share of a part of the range
+// Round off: the total payable of every WHOLE month (share + GST on the month's own totals) goes to the nearest rupee. Single days and unfinished months stay exact.
+function mallRoundCfg(c){ const q = (c && c.mallRound) || {}; return { on: q.on !== false, from: q.from || (c && c.mallGstFrom) || "" }; }
+function mallRoundIn(c, from, to, shareFn){
+  const Q = mallRoundCfg(c); if (!Q.on || !Q.from || to < Q.from) return 0; let t = 0, a = (from > Q.from ? from : Q.from).slice(0, 7) + "-01";
+  while (a <= to) { const e = todayStr(new Date(+a.slice(0, 4), +a.slice(5, 7), 0)); if (e <= to && a >= Q.from.slice(0, 7) + "-01" && (from <= a || !shareFn(a, mallDayAdd(from, -1)))) { const s = shareFn(a, e), d = mallR2(s + mallGstIn(c, a, e, s, shareFn, true).total); t += Math.round(d) - (s + mallGstIn(c, a, e, s, shareFn, true).total); } a = mallDayAdd(e, 1); }
+  return t;
+}
+function mallGstIn(c, from, to, share, shareFn, noRound){
+  const r = mallGstRate(c), F = (c && c.mallGstFrom) || "", P = mallPreCfg(c), part = (a, b) => a > b ? 0 : a === from && b === to ? share : shareFn(a, b); let gst = 0, pre = 0;
+  if (r && F && to >= F) gst = part(from > F ? from : F, to) * r / 100;
+  if (r && P.status === "yes") { const z = F && F <= P.to ? mallDayAdd(F, -1) : P.to; pre = part(from > P.from ? from : P.from, to < z ? to : z) * r / 100; }
+  return { rate: r, gst, pre, total: gst + pre, round: noRound ? 0 : mallRoundIn(c, from, to, shareFn) };
+}
+function mallDueForRange(from, to){ if (from > to) return 0; const s = mallShareForRange(from, to); const g = mallGstIn(MALLC(), from, to, s, mallShareForRange); return s + g.total + g.round; }
+// GST already paid for earlier months (mallArrears), the part that falls in [from, to]
+function mallArrPaid(from, to){ const c = MALLC(); if (mallPreCfg(c).status !== "yes") return 0; return (c.mallArrears || []).reduce((t, a) => { const A = a.from + "-01", B = todayStr(new Date(+a.to.slice(0, 4), +a.to.slice(5, 7), 0)), x = from > A ? from : A, z = to < B ? to : B; if (x > z) return t; const all = mallShareForRange(A, B); return t + (Number(a.amount) || 0) * (all > 0 ? mallShareForRange(x, z) / all : 1); }, 0); }
+const mallM = (v) => { const x = mallR2(v); return x < 0 ? "-" + fmtMoney2x(-x) : fmtMoney2x(x); };
+// The figures in the order everybody sees them. o = { split: CGST and SGST on their own lines, own: add the RRG Lounge share }
+function mallLines(f, pct, G, o){
+  const L = [[f.gstRegistered ? "Total Revenue (including GST)" : "Total Revenue", f.finalTotalRevenue]]; o = o || {};
+  if (f.gstRegistered) { const tax = mallR2(f.gstAmount), h = mallR2(tax / 2); L.push(["Base Value (without GST)", mallR2(f.finalTotalRevenue - tax)]); if (o.split) L.push([`CGST ${f.gstRate / 2}%`, h], [`SGST ${f.gstRate / 2}%`, mallR2(tax - h)]); else L.push([`GST ${f.gstRate}%`, tax]); }
+  L.push([`Mall Share (${pct}%${f.shareOnBase ? " of base value" : ""})`, f.finalMdShare]);
+  if (G.total > 0.004) L.push([`GST on Mall Share (${G.rate}%)`, G.total], ...(Math.abs(G.round || 0) > 0.004 ? [["Round Off", mallR2(f.finalMdShare + G.total + G.round) - mallR2(f.finalMdShare) - mallR2(G.total)]] : []), ["Total Payable to Mall", f.finalMdShare + G.total + (G.round || 0)]);
+  if (o.own) L.push([`RRG Lounge Share${f.gstRegistered ? " (after GST and Mall Share)" : ` (${100 - pct}%)`}`, f.finalOwnerShare]);
+  return L;
+}
+function mallMsgCfg(c){ const m = (c && c.mallMsg) || {}; return { split: !!m.split, dayGst: !!m.dayGst, totalFirst: !!m.totalFirst, open: m.open || "Greetings Sir,\n\nPlease find RRG Lounge's performance summary:", close: m.close || "Thank you." }; }
+// Owner's wording (26 Dec): base value, GST, total revenue, sessions, units, share. The Mall's GST and the total payable are in the cumulative part only (dayGst adds them to the day)
+function mallMsgText(c, D){ const M = mallMsgCfg(c), show = !!((c.gstShow || {}).daily), t = ([a, v]) => `${a}: ${mallM(v)}`;
+  const blk = (x, cum) => { const f = show ? x.f : Object.assign({}, x.f, { gstRegistered: false }), L = mallLines(f, D.pct, x.G, { split: M.split }), i = L.findIndex(q => /^Mall Share/.test(q[0])), top = L.slice(0, i).map(([a, v]) => [a.replace(/ \(.*\)$/, "").replace(/GST (?=[\d.]+%$)/, "GST @ "), v]), low = L.slice(i).map(([a, v]) => [a.replace("base value", "Base Value"), v]);
+    if (!M.totalFirst) top.push(top.shift()); return top.map(t).concat([`Sessions: ${x.sessions}`], x.units != null ? [`Units Utilized: ${x.units}`] : [], cum ? [""] : [], (cum || M.dayGst ? low : low.slice(0, 1)).map(t)).join("\n"); };
+  return `${M.open}\n\nToday's (${D.day}) Performance\n\n${blk(D.a)}\n\nCumulative Performance (${D.from} \u2013 ${D.to})\n\n${blk(D.b, true)}\n\n${M.close}`; }
+/* Receipts list: base value + GST of every bill. Before the GST date the whole amount is the base value and the GST column says "No GST" */
+function rcptGstOn(c){ return !!gstTaxFrom(c) && ((c.rcptGst || {}).on !== false); }
+function rcptGstOf(c, date, total){ const T = gstTaxFrom(c), r = Number(c.gstRate) || 0; if (!T || !r || date < T) return { base: total, gst: null }; const b = gstBreakup(total, r); return { base: b.taxable, gst: mallR2(b.cgst + b.sgst) }; }
+const RC_NO = "No GST", rcGst = (g) => g.gst == null ? RC_NO : mallM(g.gst);
+function rcptSum(c, L){ return L.reduce((t, [d, v]) => { const g = rcptGstOf(c, d, v); t.base += g.base; t.gst += g.gst || 0; t.total += v; return t; }, { base: 0, gst: 0, total: 0 }); }
+
+/* Which lines the Revenue Share Statement shows (PDF, Excel, Mall login). month = a statement of whole months shows every line */
+const STMT_KEYS = [["total", "Total Revenue", 1], ["base", "Base Value", 1], ["gst", "GST", 1], ["share", "Mall Share", 1], ["mallGst", "GST on Mall Share", 1], ["payable", "Total Payable to Mall (and Round Off)", 1], ["own", "RRG Lounge Share", 0]];
+const STMT_ALL = { stmtLines: { mallGst: true, payable: true, own: true } };
+function stmtCfg(c){ const q = (c && c.stmtLines) || {}, o = { month: !!q.month, onePage: q.onePage !== false }; STMT_KEYS.forEach(([k, , d]) => o[k] = q[k] == null ? !!d : !!q[k]); return o; }
+function stmtWhole(a, b){ return a.slice(8) === "01" && mallDayAdd(b, 1).slice(8) === "01"; }
+function stmtPick(c, a, b, L){ const Q = stmtCfg(c); if (Q.month && stmtWhole(a, b)) return L; const key = (t) => /^Total Revenue/.test(t) ? "total" : /^Base/.test(t) ? "base" : /^(GST|CGST|SGST) [\d.]/.test(t) ? "gst" : /^Mall Share/.test(t) ? "share" : /^GST on/.test(t) ? "mallGst" : /^(Round|Total Pay)/.test(t) ? "payable" : "own"; return L.filter(x => Q[key(x[0])]); }
+// Page 1 of the statement: draws it on a trial page first and tightens the spacing until everything fits, so page 2 is always Cumulative Performance
+function stmtFit(c, draw){ if (!stmtCfg(c).onePage) return 1; const { jsPDF } = window.jspdf; for (let k = 1; k > 0.3; k -= 0.07) { const d = new jsPDF({ compress: true, unit: "mm", format: "a4" }); draw(d, k); if (d.internal.getNumberOfPages() === 1) return k; } return 0.3; }
 async function renderCashTab(force){
   const el = document.getElementById("mainContent");
   if (!el) return;
@@ -2831,9 +3157,11 @@ async function renderCashTab(force){
     loadCashTabData(d0).then(() => { cashTabBgLoading = false; if (currentTab === "cash" && cashTabDate === d0) render(); }, () => { cashTabBgLoading = false; });
   }
   const D = cashTabData, T = cashTabMethodTotals();
-  const opening = D.counts.find(c => c.type === "opening"), closing = D.counts.find(c => c.type === "closing");
-  const upi = D.counts.find(c => c.type === "upiReceived"), card = D.counts.find(c => c.type === "cardReceived");
-  const expected = (opening ? opening.total : 0) + T.Cash.amount;
+  const cx = cashTabShift(D.date); // (23 Dec) cash refunds, same as the dashboard's Cash Register
+  const opening = D.counts.find(c => c.type === "opening"), closing = cashRecView(D.counts.find(c => c.type === "closing"), cashTabShift);
+  const upi = cashRecView(D.counts.find(c => c.type === "upiReceived"), cashTabShift), card = cashRecView(D.counts.find(c => c.type === "cardReceived"), cashTabShift);
+  const expected = (opening ? opening.total : 0) + T.Cash.amount + cx.adj;
+  const dUpi = Object.assign({}, T.UPI, { amount: T.UPI.amount + cx.upi }), dCard = Object.assign({}, T.Card, { amount: T.Card.amount + cx.card });
   const denomForm = (prefix, existing) => `<div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px;">${PHONE_CASH_DENOMS.map(d => `
     <label style="font-size:14px; font-weight:600; display:block;">\u20B9${d}<input type="number" min="0" inputmode="numeric" class="cash-denom" data-prefix="${prefix}" data-denom="${d}" value="${existing && existing[d] ? existing[d] : ""}" placeholder="0" style="width:100%;"></label>`).join("")}</div>
     <div style="margin:6px 0;">Total: <b id="${prefix}Total">${fmtMoney(existing ? cashDenomTotal(existing) : 0)}</b>${prefix === "closing" ? ` \u00b7 <span id="closingLive"></span>` : ""}</div>`;
@@ -2856,7 +3184,7 @@ async function renderCashTab(force){
         <button class="btn btn-outline btn-small" id="cashRefresh">Refresh</button> <span class="panel-help">Updated ${new Date(D.loadedAt || Date.now()).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}${D.fromCache ? ' \u00b7 <b style="color:#b3541e;">saved copy \u2014 no server connection, tap Refresh</b>' : ""}</span></div>
       <table class="data-table" style="margin-top:8px;">
         <tr><td>Opening Float</td><td>${opening ? fmtMoney(opening.total) : "\u2014 not entered"}</td></tr>
-        <tr><td>Cash collected</td><td>${fmtMoney(T.Cash.amount)} (${T.Cash.count})</td></tr>
+        <tr><td>Cash collected</td><td>${fmtMoney(T.Cash.amount)} (${T.Cash.count})</td></tr>${cashShiftRowsHtml(cx)}
         <tr><td><b>Expected cash in drawer</b></td><td><b>${opening ? fmtMoney(expected) : "\u2014"}</b></td></tr>
         <tr><td>UPI collected</td><td>${fmtMoney(T.UPI.amount)} (${T.UPI.count})</td></tr>
         <tr><td>Card collected</td><td>${fmtMoney(T.Card.amount)} (${T.Card.count})</td></tr>
@@ -2868,7 +3196,7 @@ async function renderCashTab(force){
         : savedCard("Opening", opening, fmtMoney(opening.total), "cashEdit_opening")}
     </div>
     <div class="panel"><div class="panel-title">${(liveConfig.pos && liveConfig.pos.on === false) ? "Bank Credit Check" : escapeHtml((liveConfig.pos && liveConfig.pos.label) || "POS collected") + " check"}</div>
-      ${bankBlock("upi", "UPI", upi, T.UPI)}${bankBlock("card", "Card", card, T.Card)}
+      ${bankBlock("upi", "UPI", upi, dUpi)}${bankBlock("card", "Card", card, dCard)}
     </div>
     ${posPhotoHtml(cashTabDate)}
     <div class="panel"><div class="panel-title">Closing Count</div>
@@ -2905,9 +3233,9 @@ async function renderCashTab(force){
   }));
   if ($("cashSaveClosing")) $("cashSaveClosing").addEventListener("click", (e) => run(e.currentTarget, async () => {
     const den = readDenoms("closing"), total = cashDenomTotal(den);
-    await saveCashCount({ date: D.date, type: "closing", staff: who(), time: timeStr(now()), denominations: den, total, expected, variance: total - expected }, closing || null);
+    await saveCashCount({ date: D.date, type: "closing", staff: who(), time: timeStr(now()), denominations: den, total, expected, variance: total - expected, shift: cx.adj }, closing || null);
   }));
-  [["upi", upi, T.UPI, "upiReceived"], ["card", card, T.Card, "cardReceived"]].forEach(([kind, rec, dash, type]) => {
+  [["upi", upi, dUpi, "upiReceived"], ["card", card, dCard, "cardReceived"]].forEach(([kind, rec, dash, type]) => {
     const amt = $("cashAmt_" + kind), varEl = $("cashVar_" + kind);
     if (amt) {
       const upd = () => { const v = parseFloat(amt.value); varEl.innerHTML = isNaN(v) ? "" : `<b>${cashResultText(v - dash.amount)}</b>`; };
@@ -2915,7 +3243,7 @@ async function renderCashTab(force){
       $("cashSave_" + kind).addEventListener("click", (e) => run(e.currentTarget, async () => {
         const val = parseFloat(amt.value); if (isNaN(val) || val < 0) throw new Error("enter the amount received");
         const count = parseInt($("cashCnt_" + kind).value, 10) || 0;
-        await saveCashCount({ date: D.date, type, staff: who(), time: timeStr(now()), total: val, count, expected: dash.amount, variance: val - dash.amount }, rec || null);
+        await saveCashCount({ date: D.date, type, staff: who(), time: timeStr(now()), total: val, count, expected: dash.amount, variance: val - dash.amount, shift: kind === "upi" ? cx.upi : cx.card }, rec || null);
       }));
     }
   });
@@ -2985,7 +3313,7 @@ async function renderCashBoxPhone(D, T){
     const snap = await fsDb.collection("cashCounts").where("date", "in", days).get(PH_SERVER);
     cashBoxRecent = snap.docs.map(d => Object.assign({}, d.data(), { id: parseInt(d.id, 10) }));
   } catch (e) { box.innerHTML = `<p class="panel-help">Couldn't load the Change Box: ${escapeHtml(e.message)}</p>`; return; }
-  const R = changeBoxCompute(cashBoxRecent, D.date, T.Cash.amount), now = changeBoxNow(cashBoxRecent);
+  const R = changeBoxCompute(cashBoxRecent, D.date, T.Cash.amount + cashTabShift(D.date).adj), now = changeBoxNow(cashBoxRecent);
   const isToday = D.date === todayStr();
   const slot = (key, title, rec) => (!rec || cashBoxEditing[key])
     ? `<div style="font-weight:600; margin:6px 0;">${title}</div><div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px;">${PHONE_CASH_DENOMS.map(d => `
@@ -3310,6 +3638,10 @@ async function renderStaffTab(){
 }
 function hrGet2(o, k){ return k.split(".").reduce((a, x) => (a == null ? undefined : a[x]), o); }
 
+function gstFromNote(){ const T = gstTaxFrom(liveConfig); return T ? `<p class="panel-help">Base value and GST are counted from ${dmyShort(T)}. Earlier dates: No GST.</p>` : ""; }
+function msMonthTable(R){ if (!R.length) return ""; const G = gstShowOn(currentUserRole === "mall_admin" ? "mall" : "phone") && R.some(r => r.gst > 0), M = R.some(r => r.mallGst > 0), sum = R.reduce((a, r) => { Object.keys(a).forEach(k => a[k] += r[k] || 0); return a; }, { totalRevenue: 0, base: 0, gst: 0, mallShare: 0, mallGst: 0, due: 0, settled: 0, balance: 0 }), T = gstTaxFrom(liveConfig);
+  const cells = (r, tot) => [mallM(r.totalRevenue)].concat(G ? [mallM(r.base), tot || (T && r.sortKey >= T) ? mallM(r.gst) : RC_NO] : [], [mallM(r.mallShare)], M ? [r.mallGst > 0 ? mallM(r.mallGst) : "\u2014", mallM(r.due)] : [], [mallM(r.settled), r.balance > 0 ? `<b>${mallM(r.balance)}</b>` : "\u2705 Settled"]);
+  return `<div class="table-scroll" style="margin-top:12px;"><table class="data-table" id="msMonthT"><thead><tr>${["Month", "Total revenue"].concat(G ? ["Base value", "GST"] : [], [`Mall share (${liveConfig.mdSharePercent}%)`], M ? [`GST on share (${mallGstRate(liveConfig)}%)`, "Total payable"] : [], ["Paid", "Pending"]).map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${R.map(r => `<tr><td>${r.label}</td>${cells(r).map(x => `<td>${x}</td>`).join("")}</tr>`).join("")}<tr><td><b>Total</b></td>${cells(sum, true).map(x => `<td><b>${x}</b></td>`).join("")}</tr></tbody></table></div>${G ? gstFromNote() : ""}`; }
 async function renderMallShareTab(){
   const el = document.getElementById("mainContent");
   if (!el) return;
@@ -3340,6 +3672,7 @@ async function renderMallShareTab(){
         <tr><td>Total Settled to Mall (All-Time)</td><td id="msOverviewSettled">\u2014</td></tr>
         <tr><td>Total Outstanding (All-Time)</td><td id="msOverviewOutstanding">\u2014</td></tr>
       </table>
+      <div id="msMonths"></div>
     </div>
     <div class="panel">
       <div class="panel-title">Revenue Share Report (Daily / Any Range)</div>
@@ -3377,7 +3710,9 @@ async function renderMallShareTab(){
   if (showDps) wireDailyPerformanceSummary();
 
   document.getElementById("msOverviewSettled").textContent = fmtMoney(settledAmountForRange(earliest, todayS));
-  document.getElementById("msOverviewOutstanding").textContent = fmtMoney(unsettledAmountForRange(earliest, todayS));
+  const msR = admBuildCumulativeRollupRows();
+  document.getElementById("msOverviewOutstanding").textContent = fmtMoney(msR.reduce((t, r) => t + r.balance, 0));
+  document.getElementById("msMonths").innerHTML = msMonthTable(msR);
 
   async function renderRsrPreview(){
     const from = document.getElementById("rsrFrom").value || earliest;
@@ -3392,8 +3727,7 @@ async function renderMallShareTab(){
     document.getElementById("rsrPreview").innerHTML = `
       <table class="data-table">
         <tr><td>Period</td><td>${dmyShort(from)} to ${dmyShort(to)}</td></tr>
-        <tr><td>Total Revenue</td><td>${fmtMoney(fin.finalTotalRevenue)}</td></tr>
-        <tr><td>Mall Share (${liveConfig.mdSharePercent}%)</td><td>${fmtMoney(fin.finalMdShare)}</td></tr>
+        ${stmtPick(currentUserRole === "mall_admin" ? liveConfig : STMT_ALL, from, to, mallLines(gstShowOn(currentUserRole === "mall_admin" ? "mall" : "phone") ? fin : Object.assign({}, fin, { gstRegistered: false }), liveConfig.mdSharePercent, mallGstIn(liveConfig, from, to, fin.finalMdShare, mallShareForRange))).map(([a, v]) => `<tr><td>${a}</td><td>${mallM(v)}</td></tr>`).join("")}
         <tr><td>Settlement Status</td><td>${settled ? "\u2705 Settled" : "\u26A0 Pending"}</td></tr>
       </table>${settledWhy}`;
   }
@@ -3510,7 +3844,7 @@ function renderQueueTab(){
   if (!el) return;
   el.classList.remove("op-grid");
   try {
-    renderQueueTabInner(el);
+    renderQueueTabInner(el); unitPanelMount(el);
   } catch (e) {
     // Fail visibly. A silent failure here would leave whatever was on screen before frozen in
     // place with zero indication anything's wrong -- exactly the dangerous kind of bug for a
@@ -3520,6 +3854,18 @@ function renderQueueTab(){
   }
 }
 
+/* ---- Switch a machine on / off from the phone (26 Dec). Staff can't write Settings, so the switch is kept in chairLocks/units-on-off { set: { name: { off, by, at } } }
+   (staff + Admin may write there by the rules). The dashboard and phones apply it on top of Settings -> Manage Units. Access: phone feature "unitToggle". ---- */
+let unitOv = {};
+function unitOvApply(cfg){ if (!cfg) return; const base = (cfg.disabledUnits || []).slice(); Object.keys(unitOv).forEach(n => { const i = base.indexOf(n); if (unitOv[n].off && i < 0 && (cfg.chairOrder || []).includes(n)) base.push(n); if (!unitOv[n].off && i >= 0) base.splice(i, 1); }); cfg.disabledUnits = base; }
+async function unitSwitch(name, off, who){ await fsDb.collection("chairLocks").doc("units-on-off").set({ set: { [name]: { off, by: who, at: Date.now() } } }, { merge: true }); }
+function unitWatch(cb){ return fsDb.collection("chairLocks").doc("units-on-off").onSnapshot(d => { unitOv = (d.exists && d.data().set) || {}; cb(); }, e => console.warn("units on/off:", e.message)); }
+function unitPanelMount(el){ // bottom of the Queue tab
+  if (phoneAccess("unitToggle") !== "edit") return; const d = document.createElement("div"); d.className = "panel"; d.id = "unitPanel"; const dis = liveConfig.disabledUnits || [], open = window.__unitOpen;
+  d.innerHTML = `<details ${open ? "open" : ""}><summary style="font-weight:600; padding:6px 0;">Machines on / off${dis.length ? ` (${dis.length} off)` : ""}</summary>${(liveConfig.chairOrder || []).map(n => { const off = dis.includes(n), run = !off && getRunningSession(n); return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid rgba(128,128,128,.25);"><span>${escapeHtml(n)} \u00b7 ${off ? "<b>off</b>" : "on"}${run ? " \u00b7 running" : ""}</span><button class="btn btn-small btn-outline unit-sw" data-n="${escapeHtml(n)}" data-off="${off ? 0 : 1}" ${run ? "disabled" : ""}>${off ? "Switch on" : "Switch off"}</button></div>`; }).join("")}</details>`; el.appendChild(d);
+  d.querySelector("details").addEventListener("toggle", (e) => { window.__unitOpen = e.target.open; });
+  d.querySelectorAll(".unit-sw").forEach(b => b.addEventListener("click", async () => { const off = b.dataset.off === "1"; if (!confirm(`${off ? "Switch off" : "Switch on"} ${b.dataset.n}?${off ? " It won't be offered for new customers until it is switched on again." : ""}`)) return; b.disabled = true; try { await unitSwitch(b.dataset.n, off, currentStaffName()); } catch (e) { b.disabled = false; alert("Couldn't change it: " + e.message); } }));
+}
 function renderQueueTabInner(el){
   const syncAgoSec = lastQueueSyncTs ? Math.round((Date.now() - lastQueueSyncTs) / 1000) : null;
   const syncLabel = syncAgoSec == null ? "Not synced yet" : (syncAgoSec < 3 ? "Synced just now" : `Synced ${syncAgoSec}s ago`);
@@ -4064,40 +4410,38 @@ async function renderAnalyticsTab(){
   const monthStart = todayStrFromDate(new Date(now.getFullYear(), now.getMonth(), 1));
 
   const showAll = currentUserRole !== "mall_admin"; // the visibility settings file is only for Mall Admin; anyone else given the tab sees every panel
+  const anG = !!gstTaxFrom(liveConfig) && gstShowOn(currentUserRole === "mall_admin" ? "mall" : "phone"), anRec = (a, b) => computeMdSummary(a, b).totalRevenue;
+  const anRow = (from, to) => { const rev = anRec(from, to), tax = anG ? mallR2(gstMoney(liveConfig, from, to, rev, anRec)) : 0; return { rev, tax, base: mallR2(rev - tax), g: anG && to >= gstTaxFrom(liveConfig) }; };
+  const anTd = (r, b) => (anG ? [mallM(r.base), r.g ? mallM(r.tax) : RC_NO, mallM(r.rev)] : [fmtMoney(r.rev)]).map(x => `<td>${b ? `<b>${x}</b>` : x}</td>`).join("");
+  const anTh = anG ? "<th>Base value</th><th>GST</th><th>Total revenue</th>" : "<th>Revenue</th>";
   const revenuePanel = (showAll || isVisible("analytics.revenue")) ? `
     <div class="panel">
       <div class="panel-title">Revenue</div>
-      <table>
-        <tr><td>Today</td><td>${fmtMoney(computeMdSummary(todayS, todayS).totalRevenue)}</td></tr>
-        <tr><td>This Week</td><td>${fmtMoney(computeMdSummary(weekStart, todayS).totalRevenue)}</td></tr>
-        <tr><td>This Month</td><td>${fmtMoney(computeMdSummary(monthStart, todayS).totalRevenue)}</td></tr>
-        <tr><td><b>All-Time</b></td><td><b>${fmtMoney(computeMdSummary(earliest, todayS).totalRevenue)}</b></td></tr>
-      </table>
+      <div class="table-scroll"><table id="anRev"><thead><tr><th></th>${anTh}</tr></thead>
+        <tr><td>Today</td>${anTd(anRow(todayS, todayS))}</tr>
+        <tr><td>This Week</td>${anTd(anRow(weekStart, todayS))}</tr>
+        <tr><td>This Month</td>${anTd(anRow(monthStart, todayS))}</tr>
+        <tr><td><b>All-Time</b></td>${anTd(anRow(earliest, todayS), true)}</tr>
+      </table></div>${anG ? gstFromNote() : ""}
     </div>` : "";
 
   let monthlyPanel = "";
   if (showAll || isVisible("analytics.monthlyRevenue")) {
     const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
-    const monthRows = MONTH_NAMES.map((name, i) => {
-      const monthFrom = `2026-${String(i+1).padStart(2,"0")}-01`;
-      const daysInMonth = new Date(2026, i+1, 0).getDate();
-      const monthTo = `2026-${String(i+1).padStart(2,"0")}-${String(daysInMonth).padStart(2,"0")}`;
-      const rev = computeMdSummary(monthFrom, monthTo).totalRevenue;
-      return { name, rev };
-    });
-    const yearTotal = monthRows.reduce((a,m) => a + m.rev, 0);
-    const maxRev = Math.max(1, ...monthRows.map(m => m.rev));
-    monthlyPanel = `
+    for (let y = +todayS.slice(0, 4); y >= +earliest.slice(0, 4); y--) {
+      const L = MONTH_NAMES.map((name, i) => { const p = `${y}-${String(i + 1).padStart(2, "0")}-`; return Object.assign({ name, on: p + "31" >= earliest && p + "01" <= todayS }, anRow(p + "01", p + String(new Date(y, i + 1, 0).getDate()).padStart(2, "0"))); }).filter(m => m.on);
+      const maxRev = Math.max(1, ...L.map(m => m.rev));
+      monthlyPanel += `
     <div class="panel">
-      <div class="panel-title">2026 Monthly Revenue</div>
-      <table>
-        <thead><tr><th>Month</th><th>Revenue</th><th></th></tr></thead>
+      <div class="panel-title">${y} Monthly Revenue</div>
+      <div class="table-scroll"><table class="anMonths">
+        <thead><tr><th>Month</th>${anTh}<th></th></tr></thead>
         <tbody>
-          ${monthRows.map(m => `<tr><td>${m.name}</td><td>${fmtMoney(m.rev)}</td><td style="width:40%;"><div style="background:var(--copper-light);height:10px;border-radius:4px;width:${Math.round(m.rev/maxRev*100)}%;"></div></td></tr>`).join("")}
-          <tr><td><b>2026 Total</b></td><td><b>${fmtMoney(yearTotal)}</b></td><td></td></tr>
+          ${L.map(m => `<tr><td>${m.name}</td>${anTd(m)}<td style="width:25%;"><div style="background:var(--copper-light);height:10px;border-radius:4px;width:${Math.round(m.rev / maxRev * 100)}%;"></div></td></tr>`).join("")}
+          <tr><td><b>${y} Total</b></td>${anTd(anRow(`${y}-01-01`, `${y}-12-31`), true)}<td></td></tr>
         </tbody>
-      </table>
-    </div>`;
+      </table></div>
+    </div>`; }
   }
 
   // Optional panels -- each stays hidden until its key is set to true in the visibility settings file.
@@ -4286,8 +4630,8 @@ function renderHourlyList(box, title, list){
       </div>
       <div style="overflow-x:auto; max-height:420px; overflow-y:auto; margin-top:8px;">
       <table class="data-table">
-        <thead><tr><th>Invoice</th><th>Bill date &amp; time</th><th>Chair started</th><th>Unit</th><th>Package</th><th>Staff</th><th>Amount</th></tr></thead>
-        <tbody>${rows.slice(0, SHOW).map(s => `<tr><td>${escapeHtml(s.invoiceNo || "")}</td><td>${dmyShort(s.date)} ${escapeHtml(s.time || "")}</td><td>${s.startTs ? at(s.startTs) : "\u2014"}</td>
+        <thead><tr><th>${escapeHtml(slipLabel())}</th><th>Bill date &amp; time</th><th>Chair started</th><th>Unit</th><th>Package</th><th>Staff</th><th>Amount</th></tr></thead>
+        <tbody>${rows.slice(0, SHOW).map(s => `<tr><td>${escapeHtml(dispNo(s.invoiceNo) || "")}</td><td>${dmyShort(s.date)} ${escapeHtml(s.time || "")}</td><td>${s.startTs ? at(s.startTs) : "\u2014"}</td>
           <td>${escapeHtml(s.chairName || "")}</td><td>${escapeHtml(s.packageLabel || "")}</td><td>${escapeHtml(s.staff || "")}</td><td>${fmtMoney(s.amount || 0)}</td></tr>`).join("") || `<tr><td colspan="7">No sessions.</td></tr>`}</tbody>
       </table>
       </div>
@@ -4295,7 +4639,7 @@ function renderHourlyList(box, title, list){
     </div>`;
   box.querySelector("#hpListClose").addEventListener("click", () => { box.innerHTML = ""; });
   box.querySelector("#hpListExcel").addEventListener("click", () => {
-    const data = rows.map(s => ({ Invoice: s.invoiceNo || "", "Bill date": dmyShort(s.date), "Bill time": s.time || "", "Chair started": s.startTs ? at(s.startTs) : "",
+    const data = rows.map(s => ({ [slipLabel()]: dispNo(s.invoiceNo) || "", "Bill date": dmyShort(s.date), "Bill time": s.time || "", "Chair started": s.startTs ? at(s.startTs) : "",
       "Minutes after bill": s.startTs && s.date && s.time ? Math.round((s.startTs - (() => { const [y, m, d] = s.date.split("-").map(Number); const [hh, mi, ss] = s.time.split(":").map(Number); return new Date(y, m - 1, d, hh, mi, ss || 0).getTime(); })()) / 60000) : "",
       Unit: s.chairName || "", Package: s.packageLabel || "", Staff: s.staff || "", Amount: s.amount || 0, Status: s.status || "" }));
     const wb = XLSX.utils.book_new();
@@ -4538,7 +4882,7 @@ async function checkoutMobile(){
     const yearLabel = "FY" + String(d.getFullYear()).slice(-2);
     const mm = String(d.getMonth()+1).padStart(2,"0"), dd = String(d.getDate()).padStart(2,"0");
     const dayKey = `${yearLabel}-${mm}-${dd}`;
-    const invoicePrefixToday = `${liveConfig.invoicePrefix}-${dayKey}-`;
+    const invoicePrefixToday = `${billDayPrefix(liveConfig, dayKey)}`;
     const counterRef = fsDb.collection("meta").doc("invoiceCounters");
 
     async function selfHealFloor(){
@@ -4583,7 +4927,7 @@ async function checkoutMobile(){
         const snap = await tx.get(counterRef);
         const data = snap.exists ? snap.data() : {};
         const seq = Math.max(data[dayKey] || 0, floor) + 1;
-        const thisInvoiceNo = `${liveConfig.invoicePrefix}-${yearLabel}-${mm}-${dd}-${String(seq).padStart(3,"0")}`;
+        const thisInvoiceNo = `${billDayPrefix(liveConfig, `${yearLabel}-${mm}-${dd}`)}${String(seq).padStart(3,"0")}`;
         tx.set(counterRef, { [dayKey]: seq }, { merge: true });
         for (const plan of itemPlans) {
           const { session, queueEntry } = buildRecordsFor(plan, thisInvoiceNo);
@@ -4610,7 +4954,7 @@ async function checkoutMobile(){
       console.warn("Booking transaction failed/timed out -- using offline-safe fallback:", e.message);
       const floor = await selfHealFloor();
       const seq = floor + 1;
-      invoiceNo = `${liveConfig.invoicePrefix}-${yearLabel}-${mm}-${dd}-${String(seq).padStart(3,"0")}`;
+      invoiceNo = `${billDayPrefix(liveConfig, `${yearLabel}-${mm}-${dd}`)}${String(seq).padStart(3,"0")}`;
       for (const plan of itemPlans) {
         const { session, queueEntry } = buildRecordsFor(plan, invoiceNo);
         fsDb.collection("sessions").doc(String(plan.sessionId)).set(session).catch(err => console.warn("session save failed:", err.message));
@@ -4628,7 +4972,7 @@ async function checkoutMobile(){
         await prSend(prReceiptBytes(sale)); printNote = " Receipt printed.";
       } catch (e) { printNote = prDev ? ` Receipt NOT printed (${e.message}) \u2014 print it from Receipts.` : " Receipt not printed: connect the USB printer, then print it from Receipts."; }
     }
-    alert(`Booked \u2014 Invoice ${invoiceNo}.${printNote} Assign it to a chair from the Queue tab once ready.`);
+    alert(`Booked \u2014 Invoice ${dispNo(invoiceNo)}.${printNote} Assign it to a chair from the Queue tab once ready.`);
     cart = [];
     cartCustomerName = ""; cartCustomerPhone = "";
     cartPayment = liveConfig.defaultPaymentMethod || "UPI";
@@ -4982,6 +5326,6 @@ if (!window.__ppWired) { window.__ppWired = true;
 
 
 </script>
-<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 31/12/2026 (b)</div>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 01/01/2027 (c)</div>
 </body>
 </html>

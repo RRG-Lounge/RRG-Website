@@ -3028,7 +3028,7 @@ function dyWire(el, o){
   on(".dy-unck", (b) => run(b, () => dyChange(r.date, o.who, n => { n.check = null; log(n, "check removed"); return n; })));
 }
 /* Clean list of bills: a bill that is fully cancelled and refunded is left out unless asked for; the new bill says what it replaced */
-function cxHide(C){ return ((C && C.cancelView) || {}).hide !== false; }
+function cxHide(C){ if (currentUserRole === "mall_admin" && ((C && C.cancelView) || {}).hide == null) return false; return ((C && C.cancelView) || {}).hide !== false; }
 function cxGone(inv){ return !!inv.sessions.length && inv.sessions.every(s => s.status === "cancelled" && !s.gapFiller && (s.refunded || s.paymentStatus === "pending")); }
 function cxWas(all){ const m = {}; all.forEach(s => { if (s.status === "cancelled" && s.newBillNo) { const x = m[s.newBillNo] = m[s.newBillNo] || {}; x[s.invoiceNo] = (x[s.invoiceNo] || 0) + (Number(s.amount) || 0); } }); return m; }
 function cxWasText(m, no){ const x = m[no]; return x ? Object.keys(x).map(o => `Changed from ${fmtMoney(x[o])} (bill ${shortNo(o)})`).join(", ") : ""; }
@@ -3133,7 +3133,7 @@ const RC_NO = "No GST", rcGst = (g) => g.gst == null ? RC_NO : mallM(g.gst);
 function rcptSum(c, L){ return L.reduce((t, [d, v]) => { const g = rcptGstOf(c, d, v); t.base += g.base; t.gst += g.gst || 0; t.total += v; return t; }, { base: 0, gst: 0, total: 0 }); }
 
 /* Which lines the Revenue Share Statement shows (PDF, Excel, Mall login). month = a statement of whole months shows every line */
-const STMT_KEYS = [["total", "Total Revenue", 1], ["base", "Base Value", 1], ["gst", "GST", 1], ["share", "Mall Share", 1], ["mallGst", "GST on Mall Share", 0], ["payable", "Total Payable to Mall (and Round Off)", 0], ["own", "RRG Lounge Share", 0]];
+const STMT_KEYS = [["total", "Total Revenue", 1], ["base", "Base Value", 1], ["gst", "GST", 1], ["share", "Mall Share", 1], ["mallGst", "GST on Mall Share", 1], ["payable", "Total Payable to Mall (and Round Off)", 1], ["own", "RRG Lounge Share", 0]];
 const STMT_ALL = { stmtLines: { mallGst: true, payable: true, own: true } };
 function stmtCfg(c){ const q = (c && c.stmtLines) || {}, o = { month: !!q.month, onePage: q.onePage !== false }; STMT_KEYS.forEach(([k, , d]) => o[k] = q[k] == null ? !!d : !!q[k]); return o; }
 function stmtWhole(a, b){ return a.slice(8) === "01" && mallDayAdd(b, 1).slice(8) === "01"; }
@@ -5326,6 +5326,6 @@ if (!window.__ppWired) { window.__ppWired = true;
 
 
 </script>
-<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Mall page build JCT 01/01/2027 (b)</div>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Mall page build JCT 01/01/2027 (c)</div>
 </body>
 </html>
