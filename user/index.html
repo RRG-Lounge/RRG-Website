@@ -875,7 +875,7 @@ async function buildApp(){
   if (currentUserRole !== "mall_admin") unsubs.push(unitWatch(() => { unitOvApply(liveConfig); render(); }));
   unsubs.push(fsDb.collection("meta").doc("config").onSnapshot(doc => {
     const config = mallRuleNow((doc.data() || {}).value || {}); // stored as {key:"config", value:{...}}, not flat
-    liveConfig = { chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mallStmtShowGst: !!config.mallStmtShowGst, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, hrPunch: config.hrPunch || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, cashFix: config.cashFix || null, noShow: config.noShow || null, slipFoot: config.slipFoot || null, loc: config.loc || null, slipStyles: config.slipStyles || null, slipPreGst: config.slipPreGst, shortNo: config.shortNo || null, gstShow: config.gstShow || null, dayCheck: config.dayCheck || null, cancelView: config.cancelView || null, cancelCfg: config.cancelCfg || null, mallGstFrom: config.mallGstFrom || "", mallShareGstRate: config.mallShareGstRate == null ? 18 : config.mallShareGstRate, mallPre: config.mallPre || null, mallArrears: config.mallArrears || [], mallMsg: config.mallMsg || null, stmtLines: config.stmtLines || null, gstReturn: config.gstReturn || null, dayInv: config.dayInv || null, rcptGst: config.rcptGst || null, mallRound: config.mallRound || null, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false, phoneHistoryMin: config.phoneHistoryMin || 30, dayCmp: config.dayCmp || null, actLog: config.actLog || null, androidShareMax: config.androidShareMax || 30, tagline: config.tagline || "", businessAddress: config.businessAddress || "", businessPhone: config.businessPhone || "", printerWidthMM: config.printerWidthMM || 80, phonePrintEnabled: config.phonePrintEnabled, phonePrintAuto: config.phonePrintAuto !== false };
+    liveConfig = { logoDataUrl: config.logoDataUrl || "", receiptSmallLogo: config.receiptSmallLogo || null, chairOrder: config.chairOrder || [], disabledUnits: config.disabledUnits || [], unitTypes: config.unitTypes || {}, staff: config.staff || [], businessName: config.businessName || "RRG Lounge", mdSharePercent: (typeof config.mdSharePercent === "number") ? config.mdSharePercent : 30, gstEnabled: !!config.gstEnabled, gstRate: config.gstRate || 18, mdName: config.mdName || "", packages: config.packages || {}, paymentMethods: config.paymentMethods || [], defaultPaymentMethod: config.defaultPaymentMethod || "UPI", invoicePrefix: config.invoicePrefix || "RRG", gstin: config.gstin || "", gstPrintFrom: config.gstPrintFrom || "", gstTaxFrom: config.gstTaxFrom || "", gstSac: config.gstSac || "", mallShareBasis: config.mallShareBasis || "gross", mallShareBaseFrom: config.mallShareBaseFrom || "", unitTypes: config.unitTypes || {}, serviceNames: config.serviceNames || {}, svcDurFmt: config.svcDurFmt || "m", rcptHeading: config.rcptHeading || "", rcptGstNoteOn: !!config.rcptGstNoteOn, rcptGstNote: config.rcptGstNote || "", rcptThanks: config.rcptThanks || "", rcptShowStaff: config.rcptShowStaff !== false, rcptShowCustomer: config.rcptShowCustomer !== false, mallStmtShowGst: !!config.mallStmtShowGst, mobileBookingEnabled: !!config.mobileBookingEnabled, timesUpAlertRules: config.timesUpAlertRules || [], adminPhoneTools: config.adminPhoneTools || {}, hrPunch: config.hrPunch || {}, shopHours: config.shopHours || null, changeBoxEnabled: config.changeBoxEnabled !== false, cashFix: config.cashFix || null, noShow: config.noShow || null, slipFoot: config.slipFoot || null, loc: config.loc || null, slipStyles: config.slipStyles || null, slipPreGst: config.slipPreGst, shortNo: config.shortNo || null, gstShow: config.gstShow || null, dayCheck: config.dayCheck || null, cancelView: config.cancelView || null, cancelCfg: config.cancelCfg || null, mallGstFrom: config.mallGstFrom || "", mallShareGstRate: config.mallShareGstRate == null ? 18 : config.mallShareGstRate, mallPre: config.mallPre || null, mallArrears: config.mallArrears || [], mallMsg: config.mallMsg || null, stmtLines: config.stmtLines || null, gstReturn: config.gstReturn || null, dayInv: config.dayInv || null, rcptGst: config.rcptGst || null, mallRound: config.mallRound || null, phoneAccess: config.phoneAccess || {}, pos: config.pos || null, msLight: config.msLight !== false, phoneHistoryMin: config.phoneHistoryMin || 30, dayCmp: config.dayCmp || null, actLog: config.actLog || null, androidShareMax: config.androidShareMax || 30, tagline: config.tagline || "", businessAddress: config.businessAddress || "", businessPhone: config.businessPhone || "", printerWidthMM: config.printerWidthMM || 80, phonePrintEnabled: config.phonePrintEnabled, phonePrintAuto: config.phonePrintAuto !== false };
     unitOvApply(liveConfig);
     const nameEl = document.getElementById("userNameLabel");
     if (nameEl) nameEl.textContent = currentStaffName(); // re-check now that the staff directory has loaded
@@ -1485,12 +1485,12 @@ function printReceiptSimple(sale){
   const gstRows = gst.enabled ? (() => { const b = gstBreakup(sale.total, gst.rate); return `
     <tr><td>Taxable Value</td><td style="text-align:right;">${gstAmt(b.taxable)}</td></tr>
     <tr><td>CGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.cgst)}</td></tr>
-    <tr><td>SGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.sgst)}</td></tr>
-    ${gst.sac ? `<tr><td>SAC</td><td style="text-align:right;">${escapeHtml(gst.sac)}</td></tr>` : ""}`; })() : "";
+    <tr><td>SGST @ ${(gst.rate/2).toFixed(1)}%</td><td style="text-align:right;">${gstAmt(b.sgst)}</td></tr>`; })() : "";
   w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(dispNo(sale.invoiceNo)||"Receipt")}</title>
     <style>body{font-family:monospace;padding:16px;color:#000;} table{width:100%;border-collapse:collapse;font-size:13px;} td{padding:3px 0;} .line{border-top:1px dashed #000;margin:6px 0;} .total{font-weight:700;font-size:15px;} .center{text-align:center;}</style>
     </head><body>
     <div class="center" style="font-weight:700;font-size:16px;">${escapeHtml(liveConfig.businessName || "RRG Lounge")}</div>
+    ${[liveConfig.tagline, liveConfig.businessAddress, liveConfig.businessPhone ? "Ph: " + liveConfig.businessPhone : ""].filter(Boolean).map(t => `<div class="center">${escapeHtml(t)}</div>`).join("")}
     ${gstHeadLines(gst).map(t => `<div class="center">${escapeHtml(t)}</div>`).join("")}
     <div class="line"></div>
     <table>
@@ -1500,7 +1500,7 @@ function printReceiptSimple(sale){
       ${sale.customerName && rcptShow("Customer") ? `<tr><td>Customer</td><td style="text-align:right;">${escapeHtml(sale.customerName)}</td></tr>` : ""}
     </table>
     <div class="line"></div>
-    <table>${sale.items.map(it => `<tr><td>${escapeHtml(it.name)} x${it.qty}</td><td style="text-align:right;">${fmtMoney(it.subtotal)}</td></tr>`).join("")}</table>
+    <table>${gstSacLabel(gst) ? `<tr><td>${escapeHtml(`${rcptHeading()} (${gstSacLabel(gst)})`)}</td><td style="text-align:right;">Amt</td></tr>` : ""}${sale.items.map(it => `<tr><td>${escapeHtml(it.name)} x${it.qty}</td><td style="text-align:right;">${fmtMoney(it.subtotal)}</td></tr>`).join("")}</table>
     <div class="line"></div>
     <table>${gstRows}
       <tr class="total"><td>TOTAL</td><td style="text-align:right;">${fmtMoney(sale.total)}</td></tr>
@@ -1515,36 +1515,35 @@ function printReceiptSimple(sale){
   w.onload = () => { w.focus(); w.print(); };
 }
 
-function exportReceiptPDFSimple(sale){
-  sale = dayInvSale(sale, liveConfig);
-  const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ compress: true, unit: "mm", format: "a5" });
-  const rightX = 138; let y = 14;
-  doc.setFont("courier","bold"); doc.setFontSize(13);
-  doc.text(pdfSafeText(liveConfig.businessName || "RRG Lounge"), 74, y, { align: "center" }); y += 8;
-  { const hl = gstHeadLines(sale.gst); if (hl.length) { doc.setFont("courier","normal"); doc.setFontSize(10); hl.forEach(t => { doc.text(pdfSafeText(t), 74, y - 2, { align: "center" }); y += 5; }); } }
-  doc.setLineWidth(0.2); doc.line(10, y, rightX, y); y += 6;
-  doc.setFont("courier","normal"); doc.setFontSize(10);
-  [[slipLabel(sale.gst), dispNo(sale.invoiceNo)||"-"], ["Date", dmy(new Date(sale.startTs)) + " " + sale.time], ["Staff", sale.staff||""], ["Customer", sale.customerName||""]].filter(r => rcptShow(r[0])).forEach(r => {
-    doc.text(r[0], 10, y); doc.text(pdfSafeText(String(r[1])), rightX, y, { align: "right" }); y += 6;
-  });
-  doc.line(10, y, rightX, y); y += 6;
-  sale.items.forEach(it => { doc.text(pdfSafeText(`${it.name} x${it.qty}`), 10, y); doc.text(fmtMoneyPDF(it.subtotal), rightX, y, { align: "right" }); y += 6; });
-  doc.line(10, y, rightX, y); y += 6;
-  const gst = sale.gst || { enabled:false, rate:18, gstin:"" };
-  if (gst.enabled) {
-    const b = gstBreakup(sale.total, gst.rate);
-    [["Taxable Value", gstAmt(b.taxable, true)], [`CGST @ ${(gst.rate/2).toFixed(1)}%`, gstAmt(b.cgst, true)], [`SGST @ ${(gst.rate/2).toFixed(1)}%`, gstAmt(b.sgst, true)]].concat(gst.sac ? [["SAC", String(gst.sac)]] : []).forEach(r => {
-      doc.text(r[0], 10, y); doc.text(r[1], rightX, y, { align: "right" }); y += 6;
-    });
-    doc.line(10, y, rightX, y); y += 6;
-  }
-  doc.setFont("courier","bold"); doc.setFontSize(12);
-  doc.text("TOTAL", 10, y); doc.text(fmtMoneyPDF(sale.total), rightX, y, { align: "right" }); y += 7;
-  doc.setFont("courier","normal"); doc.setFontSize(10);
-  doc.text("Payment", 10, y); doc.text(pdfSafeText(sale.methodDisplay || sale.method), rightX, y, { align: "right" }); y += 10;
-  slipFootLines(sale.gst, 56).forEach(t => { doc.text(pdfSafeText(t), 74, y, { align: "center" }); y += 5; });
-  doc.save(`${(dispNo(sale.invoiceNo) || "Receipt").replace(/[^\w-]/g,"_")}.pdf`);
+/* Same bill as the dashboard's PDF (80 mm slip). Small logo copy: same setting as the dashboard (receiptSmallLogo { on, px }). */
+const _slipLogo = {};
+async function slipLogo(){ const src = liveConfig.logoDataUrl, c = Object.assign({ on: true, px: 300 }, liveConfig.receiptSmallLogo || {}); if (!src) return null; const px = Math.max(150, Math.min(800, parseInt(c.px, 10) || 300)), key = src.length + ":" + c.on + ":" + px; if (_slipLogo[key]) return _slipLogo[key];
+  return new Promise(res => { const im = new Image(); im.onerror = () => res(null); im.onload = () => { try { const k = c.on === false ? 1 : Math.min(1, px / Math.max(im.width, im.height)), cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(im.width * k)); cv.height = Math.max(1, Math.round(im.height * k)); const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(im, 0, 0, cv.width, cv.height); res(_slipLogo[key] = { data: cv.toDataURL("image/jpeg", 0.85), r: cv.height / cv.width }); } catch (e) { res(null); } }; im.src = src; }); }
+function slipDraw(doc, s, W, logo){
+  const C = liveConfig, cx = W / 2, R = W - 7, P = pdfSafeText, gst = s.gst || { enabled: false }; let y = 8;
+  const mid = (t, h) => { doc.splitTextToSize(P(t), W - 8).forEach(x => { doc.text(x, cx, y, { align: "center" }); y += h; }); };
+  const pair = (l, r, h) => { const A = P(String(l)), B = P(String(r)), z = doc.getFontSize(), w = doc.getTextWidth(A) + doc.getTextWidth(B) + 2; if (w > R - 5) doc.setFontSize(Math.max(5, z * (R - 5) / w)); doc.text(A, 5, y); doc.text(B, R, y, { align: "right" }); doc.setFontSize(z); y += h || 5; };
+  const line = () => { doc.line(4, y, R, y); y += 5; };
+  doc.setLineWidth(0.2);
+  if (logo) { const w = Math.min(30, W - 10); doc.addImage(logo.data, "JPEG", cx - w / 2, y - 3, w, w * logo.r); y += w * logo.r + 2; }
+  doc.setFont("courier", "bold"); doc.setFontSize(11); mid(C.businessName || "RRG Lounge", 5);
+  doc.setFont("courier", "normal"); doc.setFontSize(8);
+  if (C.tagline) mid(C.tagline, 4); if (C.businessAddress) mid(C.businessAddress, 4); if (C.businessPhone) mid("Ph: " + C.businessPhone, 4);
+  gstHeadLines(gst).forEach(t => mid(t, 4)); y += 2; line();
+  doc.setFontSize(9); pair(slipLabel(gst), dispNo(s.invoiceNo) || "-"); pair("Date", dmy(new Date(s.startTs)) + " " + s.time);
+  if (rcptShow("Staff")) pair("Staff", s.staff || ""); if (rcptShow("Customer")) pair("Customer", s.customerName || ""); line();
+  if (gstSacLabel(gst)) pair(`${rcptHeading()} (${gstSacLabel(gst)})`, "Amt");
+  s.items.forEach(it => pair(`${it.name} x${it.qty}`, fmtMoneyPDF(it.subtotal))); line();
+  if (gst.enabled) { const b = gstBreakup(s.total, gst.rate), h = (gst.rate / 2).toFixed(1); pair("Taxable Value", gstAmt(b.taxable, true)); pair(`CGST @ ${h}%`, gstAmt(b.cgst, true)); pair(`SGST @ ${h}%`, gstAmt(b.sgst, true)); line(); }
+  if ((s.cardSurcharge || 0) > 0) { pair("Subtotal", fmtMoneyPDF(s.total)); pair("Card Surcharge" + (s.cardSurchargePct ? ` (${s.cardSurchargePct}%)` : ""), fmtMoneyPDF(s.cardSurcharge)); }
+  doc.setFont("courier", "bold"); doc.setFontSize(11); pair("TOTAL", fmtMoneyPDF(s.total + (s.cardSurcharge || 0)), 6);
+  doc.setFont("courier", "normal"); doc.setFontSize(9); pair("Payment", s.methodDisplay || s.method || ""); line();
+  doc.setFontSize(8); if (rcptGstNote(gst)) mid(rcptGstNote(gst), 4); slipFootLines(gst, 34).forEach(t => mid(t, 4)); mid(rcptThanks(), 4); return y;
+}
+async function exportReceiptPDFSimple(sale){
+  const s = dayInvSale(sale, liveConfig), W = liveConfig.printerWidthMM || 80, { jsPDF } = window.jspdf, logo = await slipLogo();
+  const H = slipDraw(new jsPDF({ unit: "mm", format: [W, 400] }), s, W, logo) + 4, doc = new jsPDF({ compress: true, unit: "mm", format: [W, Math.max(W + 1, H)] }); slipDraw(doc, s, W, logo);
+  doc.save(((dispNo(s.invoiceNo) || "Receipt").replace(/[^\w-]/g, "_")) + ".pdf");
 }
 
 function exportReceiptsExcel(){
@@ -5328,6 +5327,6 @@ if (!window.__ppWired) { window.__ppWired = true;
 
 
 </script>
-<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 01/01/2027 (d)</div>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Phone page build 01/01/2027 (e)</div>
 </body>
 </html>
