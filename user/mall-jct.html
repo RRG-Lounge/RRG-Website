@@ -2162,6 +2162,24 @@ function admReconciliationStatusForDate(dateStr){
   return { date: dateStr, closingDone: !!closing, upiDone: !!upi, ok: !!closing && !!upi, opening, closing, upi, card };
 }
 // Dashboard's computeCashReconciliationForPeriod, unchanged apart from the data source.
+let _msCanc = null;
+function msCancelled(){ if (!_msCanc || _msCanc.src !== mallShareSessions || _msCanc.n !== mallShareSessions.length) _msCanc = { src: mallShareSessions, n: mallShareSessions.length, list: mallShareSessions.filter(b => b.status === "cancelled" && b.refunded) }; return _msCanc.list; }
+/* (2 Jan) cash given back for cancelled UPI / card bills, for the mall statement: { out, adj, bills: [number], by: [UPI, Card] } */
+function stmtRefunds(statuses){
+  const L = msCancelled(), r = { out: 0, adj: 0, bills: [], by: [] };
+  statuses.forEach(s => { const cut = cashSavedAtMs(s.closing), x = cashShiftCalc(L, msSplitFor, (n) => mallShareSessions.filter(b => b.invoiceNo === n), s.date, cut); r.out += x.out; r.adj += x.adj;
+    if (x.out) L.forEach(b => { if (b.refundMethod !== "Cash" || (b.refundDate || b.date) !== s.date || (b.method === "Cash" && b.date === s.date) || (cut && b.endTs && b.endTs > cut)) return; const n = statuses.length > 1 ? dispNo(b.invoiceNo) || b.invoiceNo : shortNo(dispNo(b.invoiceNo) || b.invoiceNo); if (!r.bills.includes(n)) r.bills.push(n); if (!r.by.includes(b.method)) r.by.push(b.method); }); });
+  return r;
+}
+function stmtRefundText(cr, money){
+  const r = cr && cr.refunds; if (!r || !(r.out > 0) || cashFixCfg().note === false) return "";
+  const n = r.bills.length; return `${money(r.out)} paid by ${r.by.join(" / ")} was given back in cash (${n === 1 ? "cancelled bill " + r.bills[0] : n <= 6 ? "cancelled bills " + r.bills.join(", ") : n + " cancelled bills"}), so cash is less by this amount.`;
+}
+function stmtReason(rec, recon, money){ // the line under the payment table
+  const q = rec.reconciliationNote, t = stmtRefundText(rec.cashRecon, money), rest = (q && q.reasonTag) ? `Possible Reason for Variance: ${q.reasonTag}${q.detail ? " \u2014 " + q.detail : ""}` : t && Math.abs(recon.totalVariance) < 0.5 ? "" : `Possible Reason for ${t ? "Other " : ""}Variance: Staff entry mistake / wrong change / round-up by customer / short-over, etc.`;
+  return [t, rest].filter(Boolean).join(" ");
+}
+function stmtCashNote(rec, money){ const c = (rec.payAgg && rec.payAgg.Cash) || 0, a = ((rec.cashRecon || {}).refunds || {}).adj || 0; return `the day's Cash revenue (${money(c)})${Math.abs(a) > 0.004 ? ` ${a < 0 ? "less" : "plus"} ${money(Math.abs(a))} for cancelled bills = ${money(c + a)}` : ""}`; }
 function admComputeCashReconciliationForPeriod(from, to){
   const dates = [...new Set(mallShareSessions.filter(s => s.date >= from && s.date <= to).map(s => s.date))].sort();
   const statuses = dates.map(admReconciliationStatusForDate);
@@ -2180,7 +2198,8 @@ function admComputeCashReconciliationForPeriod(from, to){
       });
       openingTotal += (s.opening && s.opening.total) || 0;
       cashTotal += (s.closing && s.closing.total) || 0;
-      cashVarianceTotal += (s.closing && s.closing.variance) || 0;
+      // "shift" = cash refunds already taken out of what was expected: on the statement they are a real difference between cash sales and cash kept
+      cashVarianceTotal += ((s.closing && s.closing.variance) || 0) + ((s.closing && s.closing.shift) || 0);
       upiActualTotal += (s.upi && s.upi.total) || 0;
       upiVarianceTotal += (s.upi && s.upi.variance) || 0;
     });
@@ -2189,7 +2208,7 @@ function admComputeCashReconciliationForPeriod(from, to){
   statuses.forEach(s => {
     if (s.card) { cardActualTotal += (s.card.total || 0) - admCardSurchargeForDate(s.date); cardVarianceTotal += s.card.variance || 0; cardDataAvailable = true; }
   });
-  return { dates, unreconciledDates, allReconciled, openingDenomTotals, denomTotals, openingTotal, cashTotal, cashVarianceTotal, upiActualTotal, upiVarianceTotal, cardActualTotal, cardVarianceTotal, cardDataAvailable };
+  return { dates, unreconciledDates, allReconciled, openingDenomTotals, denomTotals, openingTotal, cashTotal, cashVarianceTotal, upiActualTotal, upiVarianceTotal, cardActualTotal, cardVarianceTotal, cardDataAvailable, refunds: allReconciled ? stmtRefunds(statuses) : null };
 }
 function admBuildAdhocRec(from, to){
   const s = admComputeMdSummary(from, to);
@@ -2200,7 +2219,7 @@ function admBuildAdhocRec(from, to){
     pkgOrder: s.pkgOrder, pkgAgg: s.pkgAgg, payAgg: s.payAgg,
     totalRevenue: s.totalRevenue, mdSharePercent: s.mdSharePercent,
     mdShareAmount: s.mdShare, ownerShareAmount: s.ownerShare,
-    cashRecon: { allReconciled: recon.allReconciled, unreconciledDates: recon.unreconciledDates, openingDenomTotals: recon.openingDenomTotals, denomTotals: recon.denomTotals, openingTotal: recon.openingTotal, cashTotal: recon.cashTotal, cashVarianceTotal: recon.cashVarianceTotal, upiActualTotal: recon.upiActualTotal, upiVarianceTotal: recon.upiVarianceTotal, cardActualTotal: recon.cardActualTotal, cardVarianceTotal: recon.cardVarianceTotal, cardDataAvailable: recon.cardDataAvailable },
+    cashRecon: { allReconciled: recon.allReconciled, unreconciledDates: recon.unreconciledDates, openingDenomTotals: recon.openingDenomTotals, denomTotals: recon.denomTotals, openingTotal: recon.openingTotal, cashTotal: recon.cashTotal, cashVarianceTotal: recon.cashVarianceTotal, upiActualTotal: recon.upiActualTotal, upiVarianceTotal: recon.upiVarianceTotal, cardActualTotal: recon.cardActualTotal, cardVarianceTotal: recon.cardVarianceTotal, cardDataAvailable: recon.cardDataAvailable, refunds: recon.refunds },
     reconciliationNote: { reasonTag: "", detail: "" }
   };
 }
@@ -2349,15 +2368,11 @@ async function admBuildRevenueShareStatementPDF(rec){
   const pmNote = rec.reconciliationNote;
   doc.setFontSize(9);
   doc.setFont("helvetica", (pmNote && pmNote.reasonTag) ? "bold" : "italic");
-  doc.text(
-    (pmNote && pmNote.reasonTag)
-      ? `Possible Reason for Variance: ${pdfSafeText(pmNote.reasonTag)}${pmNote.detail ? " \u2014 " + pdfSafeText(pmNote.detail) : ""}`
-      : "Possible Reason for Variance: Staff entry mistake / wrong change / round-up by customer / short-over, etc.",
-    14, doc.lastAutoTable.finalY + 4, { maxWidth: pageWidth - 28 }
-  );
+  const reasonL = doc.splitTextToSize(pdfSafeText(stmtReason(rec, recon, fmtMoneyPDF)), pageWidth - 28);
+  doc.text(reasonL, 14, doc.lastAutoTable.finalY + 4);
 
   doc.autoTable({
-    startY: doc.lastAutoTable.finalY + 6,
+    startY: doc.lastAutoTable.finalY + 6 + (reasonL.length - 1) * 3.7,
     body: [
       ...stmtPick(liveConfig, rec.periodFrom, rec.periodTo, mallLines(recon, rec.mdSharePercent, mallGstIn(liveConfig, rec.periodFrom, rec.periodTo, recon.finalMdShare, mallShareForRange), { own: true })).map(([a, v]) => [a, "Rs." + mallM(v).slice(1)])
     ],
@@ -2388,7 +2403,7 @@ async function admBuildRevenueShareStatementPDF(rec){
     doc.setFont("helvetica", "normal");
     lastY = doc.lastAutoTable.finalY + 5;
     if (lastY > 280) { doc.addPage(); lastY = 20; }
-    doc.text(`The Difference total above should match the day's Cash revenue (${fmtMoneyPDF(rec.payAgg ? (rec.payAgg.Cash || 0) : 0)}); any gap is a real physical cash short/over, same as the Cash Register variance.`, 14, lastY, { maxWidth: pageWidth - 28 });
+    doc.text(`The Difference total above should match ${stmtCashNote(rec, fmtMoneyPDF)}; any gap is a real physical cash short/over, same as the Cash Register variance.`, 14, lastY, { maxWidth: pageWidth - 28 });
   } else if (rec.cashRecon) {
     doc.setFontSize(9);
     doc.setFont("helvetica", "italic");
@@ -2464,7 +2479,7 @@ function admBuildRevenueShareStatementExcel(rec){
   ], { origin: -1, skipHeader: false });
   const pmNote = rec.reconciliationNote;
   XLSX.utils.sheet_add_json(ws, [
-    { A: (pmNote && pmNote.reasonTag) ? `Possible Reason for Variance: ${pmNote.reasonTag}${pmNote.detail ? " -- " + pmNote.detail : ""}` : "Possible Reason for Variance: Staff entry mistake / wrong change / round-up by customer / short-over, etc." }
+    { A: stmtReason(rec, recon, fmtMoneyPDF) }
   ], { origin: -1, skipHeader: true });
   XLSX.utils.sheet_add_json(ws, [
     {},
@@ -2482,7 +2497,7 @@ function admBuildRevenueShareStatementExcel(rec){
     }), { origin: -1 });
     XLSX.utils.sheet_add_json(ws, [
       { A: "Total", C: openGrand, E: closeGrand, F: closeGrand - openGrand },
-      { A: `Note: Difference total should match the day's Cash revenue (${rec.payAgg ? (rec.payAgg.Cash || 0) : 0}); any gap is a real physical cash short/over, same as the Cash Register variance.` }
+      { A: `Note: Difference total should match ${stmtCashNote(rec, fmtMoneyPDF)}; any gap is a real physical cash short/over, same as the Cash Register variance.` }
     ], { origin: -1, skipHeader: true });
   } else if (rec.cashRecon) {
     XLSX.utils.sheet_add_json(ws, [{}, { A: `Physical cash denomination breakdown not included \u2014 reconciliation pending for: ${rec.cashRecon.unreconciledDates.join(", ")}.` }], { origin: -1, skipHeader: true });
@@ -2858,6 +2873,18 @@ function cashShiftRowsHtml(x){
   return (x.out ? `<tr><td>Cash given back (cancelled UPI / card bills)</td><td>\u2212 ${fmtMoney(x.out)}</td></tr>` : "")
     + (x.keep ? `<tr><td>Cash kept (cancelled cash bills refunded by UPI or later)</td><td>+ ${fmtMoney(x.keep)}</td></tr>` : "");
 }
+// (2 Jan) same note as the dashboard's Cash Register: which cancelled bills are inside a saved count
+function cashNoteHtml(rec, kind){
+  if (!rec || !cashFixCfg().on || cashFixCfg().note === false) return ""; const D = cashTabData, by = new Map(), no = (s) => escapeHtml(shortNo(dispNo(s.invoiceNo) || s.invoiceNo));
+  D.sessions.concat(D.lateRefunds || []).forEach(s => { if (s.status !== "cancelled" || !s.refunded || !s.invoiceNo) return; if (!by.has(s.invoiceNo)) by.set(s.invoiceNo, []); by.get(s.invoiceNo).push(s); });
+  const out = [], keep = [], dig = [];
+  by.forEach(L => { const x = cashShiftCalc(L, (n) => D.splits.find(p => p.invoiceNo === n), (n) => D.sessions.filter(q => q.invoiceNo === n), rec.date, cashSavedAtMs(rec)), s = L[0], day = s.date !== rec.date ? ` of ${dmyShort(s.date)}` : "";
+    if (kind === "closing") { if (x.out) out.push([x.out, `bill ${no(s)}${day} (paid by ${escapeHtml(s.method)})`]); if (x.keep) keep.push([x.keep, `bill ${no(s)}${day} (cash bill, ${s.refundMethod === "Cash" ? "refunded later" : "refunded by " + escapeHtml(s.refundMethod)})`]); }
+    else if (x[kind]) dig.push([x[kind], `bill ${no(s)}`]); });
+  const sum = (A) => fmtMoney(A.reduce((t, a) => t + a[0], 0)), list = (A) => A.map(a => A.length > 1 ? `${a[1]} ${fmtMoney(a[0])}` : a[1]).join(", "), T = [];
+  if (out.length) T.push(`Includes ${sum(out)} given back in cash: ${list(out)}`); if (keep.length) T.push(`Includes ${sum(keep)} kept in the drawer: ${list(keep)}`); if (dig.length) T.push(`Includes ${sum(dig)} from ${dig.length > 1 ? "cancelled bills" : "a cancelled bill"} refunded in cash: ${list(dig)}`);
+  return T.map(t => `<div class="cash-note" style="font-size:12px; opacity:0.85;">\u21A9 ${t}</div>`).join("");
+}
 // This day's bills, plus bills of earlier days whose cash was given back on this day
 function cashTabShift(date, cutoff){ const D = cashTabData; return cashShiftCalc(D.sessions.concat(D.lateRefunds || []), (no) => D.splits.find(p => p.invoiceNo === no), (no) => D.sessions.filter(x => x.invoiceNo === no), date, cutoff); }
 let cashTabBgLoading = false;
@@ -3121,7 +3148,7 @@ function mallLines(f, pct, G, o){
   if (o.own) L.push([`RRG Lounge Share${f.gstRegistered ? " (after GST and Mall Share)" : ` (${100 - pct}%)`}`, f.finalOwnerShare]);
   return L;
 }
-function mallMsgCfg(c){ const m = (c && c.mallMsg) || {}; return { split: !!m.split, dayGst: !!m.dayGst, totalFirst: !!m.totalFirst, open: m.open || "Greetings Sir,\n\nPlease find RRG Lounge's performance summary:", close: m.close || "Thank you." }; }
+function mallMsgCfg(c){ const m = (c && c.mallMsg) || {}; return { split: !!m.split, dayGst: !!m.dayGst, totalFirst: m.totalFirst !== false, open: m.open || "Greetings Sir,\n\nPlease find RRG Lounge's performance summary:", close: m.close || "Thank you." }; }
 // Owner's wording (26 Dec): base value, GST, total revenue, sessions, units, share. The Mall's GST and the total payable are in the cumulative part only (dayGst adds them to the day)
 function mallMsgText(c, D){ const M = mallMsgCfg(c), show = !!((c.gstShow || {}).daily), t = ([a, v]) => `${a}: ${mallM(v)}`;
   const blk = (x, cum) => { const f = show ? x.f : Object.assign({}, x.f, { gstRegistered: false }), L = mallLines(f, D.pct, x.G, { split: M.split }), i = L.findIndex(q => /^Mall Share/.test(q[0])), top = L.slice(0, i).map(([a, v]) => [a.replace(/ \(.*\)$/, "").replace(/GST (?=[\d.]+%$)/, "GST @ "), v]), low = L.slice(i).map(([a, v]) => [a.replace("base value", "Base Value"), v]);
@@ -3171,7 +3198,7 @@ async function renderCashTab(force){
     <button class="btn btn-outline btn-small" id="${editId}" style="margin-top:6px;">Edit</button></div>`;
   const bankBlock = (kind, label, rec, dash) => {
     const editing = !rec || cashTabEditing[kind];
-    if (!editing) return savedCard(label, rec, `${fmtMoney(rec.total)}${rec.count ? ` (${rec.count} txns)` : ""} \u00b7 Dashboard ${fmtMoney(rec.expected)} \u00b7 <b>${cashResultText(rec.variance)}</b>`, `cashEdit_${kind}`);
+    if (!editing) return savedCard(label, rec, `${fmtMoney(rec.total)}${rec.count ? ` (${rec.count} txns)` : ""} \u00b7 Dashboard ${fmtMoney(rec.expected)} \u00b7 <b>${cashResultText(rec.variance)}</b>${cashNoteHtml(rec, kind)}`, `cashEdit_${kind}`);
     return `<div style="border:1px solid rgba(128,128,128,0.35); border-radius:8px; padding:8px 10px; margin-bottom:6px;"><b>${label}</b> \u2014 dashboard shows ${fmtMoney(dash.amount)} (${dash.count} txns)
       <div style="display:flex; gap:6px; margin-top:6px;"><input type="number" inputmode="decimal" id="cashAmt_${kind}" placeholder="Amount received" value="${rec ? rec.total : ""}" style="flex:2;"><input type="number" inputmode="numeric" id="cashCnt_${kind}" placeholder="Txns" value="${rec && rec.count ? rec.count : ""}" style="flex:1;"></div>
       <div id="cashVar_${kind}" style="font-size:13px; margin:4px 0;"></div>
@@ -3202,7 +3229,7 @@ async function renderCashTab(force){
     ${posPhotoHtml(cashTabDate)}
     <div class="panel"><div class="panel-title">Closing Count</div>
       ${(!closing || cashTabEditing.closing) ? `${denomForm("closing", closing && closing.denominations)}<button class="btn btn-primary btn-small" id="cashSaveClosing" ${opening ? "" : "disabled"}>Save Closing Count</button>${opening ? "" : ` <span style="font-size:12px;">(enter Opening Float first)</span>`}${closing ? ` <button class="btn btn-outline btn-small" id="cashCancel_closing">Cancel</button>` : ""}`
-        : savedCard("Counted", closing, `${fmtMoney(closing.total)} \u00b7 Expected ${fmtMoney(closing.expected)} \u00b7 <b>${cashResultText(closing.variance)}</b>`, "cashEdit_closing")}
+        : savedCard("Counted", closing, `${fmtMoney(closing.total)} \u00b7 Expected ${fmtMoney(closing.expected)} \u00b7 <b>${cashResultText(closing.variance)}</b>${cashNoteHtml(closing, "closing")}`, "cashEdit_closing")}
     </div>
     <div class="panel" id="cashBoxPanel"><p class="panel-help">Loading the Change Box\u2026</p></div></div>`;
   const $ = (id) => document.getElementById(id);
@@ -5327,6 +5354,6 @@ if (!window.__ppWired) { window.__ppWired = true;
 
 
 </script>
-<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Mall page build JCT 01/01/2027 (e)</div>
+<div style="text-align:center; font-size:11px; opacity:0.5; padding:10px 0 18px;">Mall page build JCT 02/01/2027 (a)</div>
 </body>
 </html>
